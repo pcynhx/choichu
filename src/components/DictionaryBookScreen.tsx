@@ -1,0 +1,825 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
+import { WORD_DICTIONARY } from '../types/game';
+import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
+import { soundFX } from '../utils/sound';
+import { SketchButton } from './SketchUI';
+
+interface DictionaryBookScreenProps {
+  open: boolean;
+  discoveredWords: string[];
+  onClose: () => void;
+}
+
+interface DictionaryEntryData {
+  word: string;
+  title: string;
+  meanings: string[];
+  note?: string;
+  hasCustomEntry: boolean;
+}
+
+interface StreamItem {
+  type: 'title' | 'meaning' | 'note' | 'divider';
+  text: string;
+  word: string;
+  cost: number;
+}
+
+interface PageData {
+  pageNum: number;
+  type: 'note-page' | 'toc' | 'words';
+  items?: StreamItem[];
+  tocEntries?: DictionaryEntryData[];
+}
+
+const TOC_NOTE_TEXT =
+  'từ điển này chỉ chứa các từ mà bạn đã hoàn thành và nghĩa được chọn làm hiệu ứng của từ đó...';
+
+export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
+  open,
+  discoveredWords,
+  onClose,
+}) => {
+  const boilFrame = useLineBoilFrame();
+  const boilOn = isLineBoilEnabled();
+
+  const [spreadIndex, setSpreadIndex] = useState(0); // 0 = closed cover, 1 = spread 1 (p0 & p1), 2+ = subsequent spreads
+  const [turningState, setTurningState] = useState<{
+    fromSpread: number;
+    toSpread: number;
+    dir: 1 | -1;
+  } | null>(null);
+
+  const swipeStartXRef = useRef<number | null>(null);
+
+  // Strict alphabetical sorting using Vietnamese collation
+  const sortedWords = useMemo(() => {
+    const unique = Array.from(new Set(discoveredWords.filter(Boolean)));
+    return unique.sort((a, b) => a.localeCompare(b, 'vi', { sensitivity: 'variant' }));
+  }, [discoveredWords]);
+
+  const allEntries = useMemo<DictionaryEntryData[]>(() => {
+    return sortedWords.map((word) => {
+      const entry = WORD_DICTIONARY[word];
+      if (entry) {
+        return {
+          word,
+          title: entry.title,
+          meanings: entry.meanings.map((m) => m.replace(/^\*\s*/, '')),
+          note: entry.note,
+          hasCustomEntry: true,
+        };
+      }
+      return {
+        word,
+        title: word,
+        meanings: ['từ bạn đã ghép thành công trong màn chơi.'],
+        hasCustomEntry: false,
+      };
+    });
+  }, [sortedWords]);
+
+  // Build continuous stream of text items so pages fill up completely
+  // and continue smoothly onto the next page even mid-entry
+  const allPages = useMemo<PageData[]>(() => {
+    const pages: PageData[] = [];
+
+    // Page 0: Sticky Note (trang 0 giữa bìa và mục lục)
+    pages.push({
+      pageNum: 0,
+      type: 'note-page',
+    });
+
+    // TOC pages: up to 9 words per page
+    const TOC_PAGE_CAPACITY = 9;
+    let tocIdx = 0;
+    let currentTocPageNum = 1;
+    if (allEntries.length === 0) {
+      pages.push({
+        pageNum: currentTocPageNum,
+        type: 'toc',
+        tocEntries: [],
+      });
+      currentTocPageNum++;
+    } else {
+      while (tocIdx < allEntries.length) {
+        pages.push({
+          pageNum: currentTocPageNum,
+          type: 'toc',
+          tocEntries: allEntries.slice(tocIdx, tocIdx + TOC_PAGE_CAPACITY),
+        });
+        currentTocPageNum++;
+        tocIdx += TOC_PAGE_CAPACITY;
+      }
+    }
+
+    // Now stream the dictionary content items continuously
+    const streamItems: StreamItem[] = [];
+    allEntries.forEach((entry) => {
+      streamItems.push({
+        type: 'title',
+        text: entry.title,
+        word: entry.word,
+        cost: 34,
+      });
+
+      entry.meanings.forEach((m) => {
+        const len = m.length;
+        const estCost = len > 90 ? 54 : len > 45 ? 36 : 22;
+        streamItems.push({
+          type: 'meaning',
+          text: m,
+          word: entry.word,
+          cost: estCost,
+        });
+      });
+
+      if (entry.note) {
+        const len = entry.note.length;
+        const estCost = len > 90 ? 52 : len > 45 ? 36 : 22;
+        streamItems.push({
+          type: 'note',
+          text: entry.note,
+          word: entry.word,
+          cost: estCost,
+        });
+      } else if (!entry.hasCustomEntry) {
+        streamItems.push({
+          type: 'note',
+          text: 'chưa có mục chú thích chi tiết cho từ này.',
+          word: entry.word,
+          cost: 20,
+        });
+      }
+
+      streamItems.push({
+        type: 'divider',
+        text: '',
+        word: entry.word,
+        cost: 14,
+      });
+    });
+
+    const PAGE_HEIGHT_BUDGET = 275;
+    let currentPageItems: StreamItem[] = [];
+    let currentUsedHeight = 0;
+    let wordPageNum = currentTocPageNum;
+
+    streamItems.forEach((item) => {
+      if (currentUsedHeight + item.cost > PAGE_HEIGHT_BUDGET && currentPageItems.length > 0) {
+        pages.push({
+          pageNum: wordPageNum,
+          type: 'words',
+          items: currentPageItems,
+        });
+        wordPageNum++;
+        currentPageItems = [item];
+        currentUsedHeight = item.cost;
+      } else {
+        currentPageItems.push(item);
+        currentUsedHeight += item.cost;
+      }
+    });
+
+    if (currentPageItems.length > 0) {
+      pages.push({
+        pageNum: wordPageNum,
+        type: 'words',
+        items: currentPageItems,
+      });
+    }
+
+    // Ensure total page count is even for full two-page spreads
+    if (pages.length % 2 !== 0) {
+      pages.push({
+        pageNum: pages.length,
+        type: 'words',
+        items: [],
+      });
+    }
+
+    return pages;
+  }, [allEntries]);
+
+  // Lookup map: which page does a word's title first appear on?
+  const wordStartPages = useMemo(() => {
+    const map = new Map<string, number>();
+    allPages.forEach((pg) => {
+      if (pg.type === 'words' && pg.items) {
+        pg.items.forEach((it) => {
+          if (it.type === 'title' && !map.has(it.word)) {
+            map.set(it.word, pg.pageNum);
+          }
+        });
+      }
+    });
+    return map;
+  }, [allPages]);
+
+  // Total spreads:
+  // Spread 0: Closed Cover
+  // Spread 1: Page 0 (left) + Page 1 (right)
+  // Spread 2: Page 2 (left) + Page 3 (right)
+  const totalSpreads = 1 + Math.ceil(allPages.length / 2);
+
+  useEffect(() => {
+    if (spreadIndex >= totalSpreads) {
+      setSpreadIndex(Math.max(0, totalSpreads - 1));
+    }
+  }, [spreadIndex, totalSpreads]);
+
+  const goToSpread = (next: number) => {
+    const clamped = Math.max(0, Math.min(totalSpreads - 1, next));
+    if (clamped === spreadIndex || turningState) return;
+
+    const dir = clamped > spreadIndex ? 1 : -1;
+    soundFX.playModalToggle(clamped > spreadIndex);
+
+    // If opening or closing cover, transition directly
+    if (spreadIndex === 0 || clamped === 0) {
+      setSpreadIndex(clamped);
+      return;
+    }
+
+    // Realistic paper sheet flip between open book pages
+    setTurningState({
+      fromSpread: spreadIndex,
+      toSpread: clamped,
+      dir,
+    });
+  };
+
+  const jumpToWord = (word: string) => {
+    const targetPageNum = wordStartPages.get(word) ?? 2;
+    const targetSpread = 1 + Math.floor(targetPageNum / 2);
+    goToSpread(targetSpread);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        soundFX.playModalToggle(false);
+        onClose();
+      } else if (e.key === 'ArrowRight') {
+        if (spreadIndex < totalSpreads - 1) goToSpread(spreadIndex + 1);
+      } else if (e.key === 'ArrowLeft') {
+        if (spreadIndex > 0) goToSpread(spreadIndex - 1);
+        else {
+          soundFX.playModalToggle(false);
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    swipeStartXRef.current = e.touches[0]?.clientX ?? null;
+  };
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const startX = swipeStartXRef.current;
+    swipeStartXRef.current = null;
+    if (startX === null) return;
+    const endX = e.changedTouches[0]?.clientX;
+    if (typeof endX !== 'number') return;
+    const dx = endX - startX;
+    if (dx < -48 && spreadIndex < totalSpreads - 1) {
+      goToSpread(spreadIndex + 1);
+    } else if (dx > 48 && spreadIndex > 0) {
+      goToSpread(spreadIndex - 1);
+    }
+  };
+
+  const getPageByNumber = (pageNum: number): PageData | null => {
+    return allPages.find((p) => p.pageNum === pageNum) ?? null;
+  };
+
+  const getSpreadPages = (spread: number) => {
+    if (spread === 0) return { left: null, right: null };
+    const leftPageNum = (spread - 1) * 2;
+    const rightPageNum = leftPageNum + 1;
+    return {
+      left: getPageByNumber(leftPageNum),
+      right: getPageByNumber(rightPageNum),
+    };
+  };
+
+  const ribbonTilt = boilOn ? (boilFrame === 1 ? 1.4 : boilFrame === 2 ? -1.4 : 0) : 0;
+
+  // Render content of a single page side
+  const renderPageContent = (page: PageData | null, side: 'left' | 'right') => {
+    if (!page) {
+      return (
+        <div className="relative w-full h-full p-4 sm:p-5 text-[#594030] overflow-hidden flex flex-col justify-between">
+          <div className="flex-1" />
+          <div
+            className={`absolute bottom-2.5 ${
+              side === 'left' ? 'right-4' : 'left-4'
+            } font-num text-[11px] tabular-nums text-[#594030]/75 select-none pointer-events-none`}
+          >
+            —
+          </div>
+        </div>
+      );
+    }
+
+    if (page.type === 'note-page') {
+      return (
+        <div className="relative w-full h-full p-4 sm:p-5 flex flex-col justify-between items-start text-left bg-[#fffef8] overflow-hidden">
+          <div className="flex-1 w-full flex flex-col items-start justify-center">
+            <div className="relative w-full max-w-[240px]">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-[6px] left-[16%] w-[32px] h-[10px] bg-[#e8e0cf]/90 border border-[#261810]/25 -rotate-[7deg] z-10"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-[5px] right-[16%] w-[30px] h-[10px] bg-[#e8e0cf]/90 border border-[#261810]/25 rotate-[6deg] z-10"
+              />
+              <div className="-rotate-[1deg] bg-[#f8f3e4] border border-[#261810]/55 shadow-[2px_3px_0_rgba(38,24,16,0.12)] px-3 py-2.5 text-[11px] sm:text-[12px] leading-snug text-[#3d291d]">
+                {TOC_NOTE_TEXT}
+              </div>
+            </div>
+          </div>
+
+          {/* Absolute page number: Bottom-Right for Left Page */}
+          <div className="absolute bottom-2.5 right-4 font-num text-[11px] tabular-nums text-[#594030]/75 select-none pointer-events-none">
+            0
+          </div>
+        </div>
+      );
+    }
+
+    if (page.type === 'toc') {
+      const entries = page.tocEntries || [];
+      return (
+        <div className="relative w-full h-full p-4 sm:p-5 text-[#261810] flex flex-col justify-between items-start text-left bg-[#fffef8] overflow-hidden">
+          <div className="w-full flex-1 min-h-0">
+            <div className="border-b-2 border-[#261810]/25 pb-1 mb-2 flex items-baseline justify-between">
+              <h2 className="text-[16px] sm:text-[18px] font-bold">mục lục</h2>
+              <span className="text-[10.5px] font-num text-[#594030]">
+                {allEntries.length} từ
+              </span>
+            </div>
+
+            {entries.length === 0 ? (
+              <div className="text-[11.5px] text-[#594030] italic py-2">(chưa có từ nào)</div>
+            ) : (
+              <ul className="space-y-1">
+                {entries.map((p) => {
+                  const targetPage = wordStartPages.get(p.word) ?? 2;
+                  return (
+                    <li key={p.word} className="w-full">
+                      <button
+                        type="button"
+                        onClick={() => jumpToWord(p.word)}
+                        className="w-full flex items-baseline justify-between gap-2 text-left text-[11.5px] sm:text-[13px] py-0.5 px-1 -mx-1 rounded hover:bg-[#261810]/8 cursor-pointer"
+                      >
+                        <span className="font-bold truncate">{p.word}</span>
+                        <span className="flex-1 border-b border-dotted border-[#261810]/25 min-w-[8px]" />
+                        <span className="font-num text-[11px] text-[#594030] shrink-0">
+                          tr. {targetPage}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          {/* Absolute page number */}
+          <div
+            className={`absolute bottom-2.5 ${
+              side === 'left' ? 'right-4' : 'left-4'
+            } font-num text-[11px] tabular-nums text-[#594030]/75 select-none pointer-events-none`}
+          >
+            {page.pageNum}
+          </div>
+        </div>
+      );
+    }
+
+    // Continuous text content items
+    const items = page.items || [];
+    return (
+      <div className="relative w-full h-full p-4 sm:p-5 text-[#261810] flex flex-col justify-between items-start text-left bg-[#fffef8] overflow-hidden">
+        <div className="w-full flex-1 min-h-0 flex flex-col justify-start items-start space-y-1.5 overflow-hidden">
+          {items.map((it, idx) => {
+            if (it.type === 'title') {
+              return (
+                <div key={idx} className="w-full border-b border-[#261810]/20 pb-0.5 mt-1 first:mt-0">
+                  <div className="text-[14px] sm:text-[16px] font-bold leading-snug text-[#261810] text-left">
+                    {it.text}
+                  </div>
+                </div>
+              );
+            }
+            if (it.type === 'meaning') {
+              return (
+                <div key={idx} className="w-full text-[11px] sm:text-[12.5px] leading-relaxed text-[#312016] text-left">
+                  {it.text}
+                </div>
+              );
+            }
+            if (it.type === 'note') {
+              return (
+                <div key={idx} className="w-full pt-0.5 border-t border-dashed border-[#261810]/15 text-[10px] sm:text-[11px] leading-relaxed text-[#594030] text-left">
+                  {it.text}
+                </div>
+              );
+            }
+            if (it.type === 'divider') {
+              return <div key={idx} className="w-full my-0.5" />;
+            }
+            return null;
+          })}
+        </div>
+
+        {/* Absolute page number: Bottom-Right for Left Page, Bottom-Left for Right Page */}
+        <div
+          className={`absolute bottom-2.5 ${
+            side === 'left' ? 'right-4' : 'left-4'
+          } font-num text-[11px] tabular-nums text-[#594030]/75 select-none pointer-events-none`}
+        >
+          {page.pageNum}
+        </div>
+      </div>
+    );
+  };
+
+  const currentSpreadPages = getSpreadPages(spreadIndex);
+
+  return (
+    <div
+      className="absolute inset-0 bg-[#fffef8] flex flex-col items-center justify-center px-3 py-4 sm:px-8 sm:py-6 overflow-hidden select-none"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
+
+
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 opacity-45"
+        style={{
+          backgroundImage:
+            'linear-gradient(to right, rgba(38, 24, 16, 0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(38, 24, 16, 0.08) 1px, transparent 1px)',
+          backgroundSize: '40px 40px',
+        }}
+      />
+
+      <div className="absolute top-4 left-4 z-30">
+        <SketchButton
+          variant="secondary"
+          seed={905}
+          shadowOffset={3}
+          onClick={() => {
+            soundFX.playModalToggle(false);
+            onClose();
+          }}
+          ariaLabel="quay lại màn chơi"
+          className="h-11 px-3.5 flex items-center gap-2 text-sm sm:text-[15px] font-bold"
+        >
+          <ArrowLeft className="w-4.5 h-4.5" />
+          <span className="translate-y-[1px]">quay lại</span>
+        </SketchButton>
+      </div>
+
+      {/* Book Container with Generous Padding */}
+      <div className="relative z-10 w-full max-w-[780px] flex items-center justify-center gap-3 sm:gap-6 mt-6 sm:mt-2 px-2 sm:px-6">
+        <SketchButton
+          variant="secondary"
+          seed={911}
+          shadowOffset={3}
+          disabled={spreadIndex <= 0 || Boolean(turningState)}
+          onClick={() => goToSpread(spreadIndex - 1)}
+          ariaLabel="trang trước"
+          className={`w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center ${
+            spreadIndex <= 0 || Boolean(turningState) ? 'opacity-30 pointer-events-none' : ''
+          }`}
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </SketchButton>
+
+        {/* Flippable Book Area */}
+        <div className="relative shrink-0 flex items-center justify-center min-h-[360px]">
+          <AnimatePresence mode="wait" initial={false}>
+            {spreadIndex === 0 ? (
+              /* Closed Book Front Cover (Single page width: 280px x 360px) */
+              <motion.div
+                key="book-cover"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                onClick={() => goToSpread(1)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    goToSpread(1);
+                  }
+                }}
+                aria-label="mở quyển từ điển"
+                className="relative cursor-pointer w-[280px] h-[360px]"
+              >
+                <div className="pointer-events-none absolute top-[6px] bottom-[6px] -right-[7px] w-[10px] rounded-r bg-[#f3ecd8]" />
+                <div className="pointer-events-none absolute top-[10px] bottom-[10px] -right-[11px] w-[6px] rounded-r bg-[#fffef8]" />
+
+                <div
+                  aria-hidden="true"
+                  style={{ transform: `rotate(${ribbonTilt}deg)` }}
+                  className="pointer-events-none absolute -bottom-[24px] right-[36px] w-[20px] h-[34px]"
+                >
+                  <svg viewBox="0 0 24 40" className="w-full h-full overflow-visible">
+                    <path
+                      d="M 2 0 L 22 0 L 22 38 L 12 29 L 2 38 Z"
+                      fill="#261810"
+                      stroke="#261810"
+                      strokeWidth="1.5"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </div>
+
+                <div className="w-full h-full bg-[#fffef8] border-2 border-[#261810] rounded-md shadow-[6px_6px_0_rgba(38,24,16,0.2)] flex flex-col items-center justify-between p-6 relative overflow-hidden">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-0 w-[22px] border-r-2 border-[#261810] bg-[#261810]/8 flex flex-col justify-around py-8 items-center"
+                  >
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="w-2.5 h-[2px] bg-[#261810]/55 rounded-full" />
+                    ))}
+                  </div>
+
+                  <div className="pl-4 pt-1" />
+
+                  <div className="pl-4 flex flex-col items-center text-center gap-3">
+                    <h1 className="text-[28px] sm:text-[32px] font-bold leading-tight text-[#261810] tracking-wide">
+                      từ điển
+                      <br />
+                      chơi chữ
+                    </h1>
+                    <div className="w-16 h-[2px] bg-[#261810]/40 rounded-full" />
+                    <div className="text-[12px] text-[#594030]">
+                      đã mở khóa{' '}
+                      <span className="font-num font-bold text-[#261810]">
+                        {sortedWords.length}
+                      </span>{' '}
+                      từ
+                    </div>
+                  </div>
+
+                  <div className="pl-4 text-[11px] text-[#594030]/75 italic">
+                    (nhấn để mở sách)
+                  </div>
+                </div>
+              </motion.div>
+            ) : (
+              /* Open Two-Page Book Spread (580px x 360px) with Real 3D Page Turn */
+              <motion.div
+                key="open-book-spread"
+                initial={{ opacity: 0, scale: 0.97 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.97 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                style={{ perspective: '1800px' }}
+                className="relative w-[580px] h-[360px]"
+              >
+                {/* Book hard cover backing underneath */}
+                <div className="pointer-events-none absolute -inset-[6px] rounded-md border-2 border-[#261810] bg-[#e8e0cf] shadow-[5px_5px_0_rgba(38,24,16,0.16)]" />
+
+                {/* Base Open Pages */}
+                <div className="relative w-full h-full grid grid-cols-2 bg-[#fffef8] border-2 border-[#261810] rounded-sm overflow-hidden">
+                  {/* Central Spine Shadow */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[22px] z-20"
+                    style={{
+                      background:
+                        'linear-gradient(to right, rgba(38,24,16,0), rgba(38,24,16,0.18) 50%, rgba(38,24,16,0))',
+                    }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-[0.5px] w-[1px] bg-[#261810]/40 z-20"
+                  />
+
+                  {/* Base Left Page */}
+                  <div className="relative h-full overflow-hidden bg-[#fffef8]">
+                    {renderPageContent(
+                      turningState && turningState.dir === 1
+                        ? getSpreadPages(turningState.fromSpread).left
+                        : turningState && turningState.dir === -1
+                          ? getSpreadPages(turningState.toSpread).left
+                          : currentSpreadPages.left,
+                      'left'
+                    )}
+                  </div>
+
+                  {/* Base Right Page */}
+                  <div className="relative h-full overflow-hidden bg-[#fffef8]">
+                    {renderPageContent(
+                      turningState && turningState.dir === 1
+                        ? getSpreadPages(turningState.toSpread).right
+                        : turningState && turningState.dir === -1
+                          ? getSpreadPages(turningState.fromSpread).right
+                          : currentSpreadPages.right,
+                      'right'
+                    )}
+                  </div>
+                </div>
+
+                {/* Realistic 3D Flipping Paper Sheet attached to the central spine */}
+                {turningState && (
+                  <div
+                    className="absolute inset-0 z-30 pointer-events-none"
+                    style={{ perspective: '1800px' }}
+                  >
+                    {turningState.dir === 1 ? (
+                      /* Forward Flip: Turning Right page towards the Left (0deg -> -180deg) */
+                      <motion.div
+                        key={`flip-forward-${turningState.fromSpread}-${turningState.toSpread}`}
+                        initial={{ rotateY: 0 }}
+                        animate={{ rotateY: -180 }}
+                        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+                        onAnimationComplete={() => {
+                          setSpreadIndex(turningState.toSpread);
+                          setTurningState(null);
+                        }}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          bottom: 0,
+                          left: '50%',
+                          width: '50%',
+                          transformOrigin: 'left center',
+                          transformStyle: 'preserve-3d',
+                          willChange: 'transform',
+                          zIndex: 35,
+                        }}
+                      >
+                        {/* Front face (Right page of fromSpread turning away) */}
+                        <div
+                          style={{
+                            backfaceVisibility: 'hidden',
+                            WebkitBackfaceVisibility: 'hidden',
+                            transform: 'translateZ(0.5px)',
+                            position: 'absolute',
+                            inset: 0,
+                          }}
+                          className="bg-[#fffef8] border-r-2 border-y-2 border-[#261810] overflow-hidden"
+                        >
+                          {renderPageContent(
+                            getSpreadPages(turningState.fromSpread).right,
+                            'right'
+                          )}
+                          {/* Paper shading during turn */}
+                          <motion.div
+                            aria-hidden="true"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: [0, 0.22, 0] }}
+                            transition={{ duration: 0.4, ease: 'easeInOut' }}
+                            className="absolute inset-0 bg-gradient-to-r from-black/35 via-black/15 to-transparent pointer-events-none"
+                          />
+                        </div>
+
+                        {/* Back face (Left page of toSpread landing on left side) */}
+                        <div
+                          style={{
+                            backfaceVisibility: 'hidden',
+                            WebkitBackfaceVisibility: 'hidden',
+                            transform: 'rotateY(180deg) translateZ(0.5px)',
+                            position: 'absolute',
+                            inset: 0,
+                          }}
+                          className="bg-[#fffef8] border-l-2 border-y-2 border-[#261810] overflow-hidden"
+                        >
+                          {renderPageContent(
+                            getSpreadPages(turningState.toSpread).left,
+                            'left'
+                          )}
+                          {/* Paper shading as it lands */}
+                          <motion.div
+                            aria-hidden="true"
+                            initial={{ opacity: 0.22 }}
+                            animate={{ opacity: 0 }}
+                            transition={{ duration: 0.2, ease: 'easeOut', delay: 0.2 }}
+                            className="absolute inset-0 bg-gradient-to-l from-black/35 via-black/15 to-transparent pointer-events-none"
+                          />
+                        </div>
+                      </motion.div>
+                    ) : (
+                      /* Backward Flip: Turning Left page towards the Right (0deg -> 180deg) */
+                      <motion.div
+                        key={`flip-backward-${turningState.fromSpread}-${turningState.toSpread}`}
+                        initial={{ rotateY: 0 }}
+                        animate={{ rotateY: 180 }}
+                        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+                        onAnimationComplete={() => {
+                          setSpreadIndex(turningState.toSpread);
+                          setTurningState(null);
+                        }}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          bottom: 0,
+                          left: 0,
+                          width: '50%',
+                          transformOrigin: 'right center',
+                          transformStyle: 'preserve-3d',
+                          willChange: 'transform',
+                          zIndex: 35,
+                        }}
+                      >
+                        {/* Front face (Left page of fromSpread turning away) */}
+                        <div
+                          style={{
+                            backfaceVisibility: 'hidden',
+                            WebkitBackfaceVisibility: 'hidden',
+                            transform: 'translateZ(0.5px)',
+                            position: 'absolute',
+                            inset: 0,
+                          }}
+                          className="bg-[#fffef8] border-l-2 border-y-2 border-[#261810] overflow-hidden"
+                        >
+                          {renderPageContent(
+                            getSpreadPages(turningState.fromSpread).left,
+                            'left'
+                          )}
+                          <motion.div
+                            aria-hidden="true"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: [0, 0.22, 0] }}
+                            transition={{ duration: 0.4, ease: 'easeInOut' }}
+                            className="absolute inset-0 bg-gradient-to-l from-black/35 via-black/15 to-transparent pointer-events-none"
+                          />
+                        </div>
+
+                        {/* Back face (Right page of toSpread landing on right side) */}
+                        <div
+                          style={{
+                            backfaceVisibility: 'hidden',
+                            WebkitBackfaceVisibility: 'hidden',
+                            transform: 'rotateY(180deg) translateZ(0.5px)',
+                            position: 'absolute',
+                            inset: 0,
+                          }}
+                          className="bg-[#fffef8] border-r-2 border-y-2 border-[#261810] overflow-hidden"
+                        >
+                          {renderPageContent(
+                            getSpreadPages(turningState.toSpread).right,
+                            'right'
+                          )}
+                          <motion.div
+                            aria-hidden="true"
+                            initial={{ opacity: 0.22 }}
+                            animate={{ opacity: 0 }}
+                            transition={{ duration: 0.2, ease: 'easeOut', delay: 0.2 }}
+                            className="absolute inset-0 bg-gradient-to-r from-black/35 via-black/15 to-transparent pointer-events-none"
+                          />
+                        </div>
+                      </motion.div>
+                    )}
+                  </div>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        <SketchButton
+          variant="secondary"
+          seed={912}
+          shadowOffset={3}
+          disabled={spreadIndex >= totalSpreads - 1 || Boolean(turningState)}
+          onClick={() => goToSpread(spreadIndex + 1)}
+          ariaLabel="trang sau"
+          className={`w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center ${
+            spreadIndex >= totalSpreads - 1 || Boolean(turningState)
+              ? 'opacity-30 pointer-events-none'
+              : ''
+          }`}
+        >
+          <ChevronRight className="w-5 h-5" />
+        </SketchButton>
+      </div>
+
+      <div className="relative z-10 mt-3 text-[11px] sm:text-[12.5px] text-[#594030] font-bold">
+        {spreadIndex === 0 ? (
+          <span>bìa sách</span>
+        ) : (
+          <span>
+            trang <span className="font-num">{spreadIndex}</span> /{' '}
+            <span className="font-num">{totalSpreads - 1}</span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};

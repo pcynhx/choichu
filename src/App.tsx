@@ -1,0 +1,912 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useAnimationControls, useReducedMotion } from 'motion/react';
+import { ArrowLeft, BookOpen, RotateCcw, Settings } from 'lucide-react';
+import { DictionaryBookScreen } from './components/DictionaryBookScreen';
+import { GameCanvas } from './components/GameCanvas';
+import { IntroSequence } from './components/IntroSequence';
+import { LoadingScreen } from './components/LoadingScreen';
+import { MainMenu } from './components/MainMenu';
+import { SettingsModal } from './components/SettingsModal';
+import { SketchCursor } from './components/SketchCursor';
+import { SketchButton, SketchFrame } from './components/SketchUI';
+import { VirtualJoystick } from './components/VirtualJoystick';
+import { WordListModal } from './components/WordListModal';
+import {
+  createContinuousWorldTiles,
+  createLevel2Tiles,
+  createLevel3Tiles,
+  createLevel4Tiles,
+} from './engine/wordLogic';
+import {
+  ALL_DISCOVERABLE_WORDS,
+  AppScreen,
+  filterAchievementsWithoutRoom,
+  GameOutcome,
+  LetterTile,
+  SavedProgress,
+  StartMode,
+} from './types/game';
+import {
+  GameSettings,
+  loadSettings,
+  resolveMobileActive,
+  saveSettings,
+} from './types/settings';
+import {
+  isLineBoilEnabled,
+  setLineBoilEnabled,
+  useLineBoilFrame,
+} from './utils/lineBoil';
+import { setMotionBlurEnabled } from './utils/motionBlur';
+import { setPaperTheme } from './utils/theme';
+import { setStageMetrics } from './utils/viewport';
+import { loadSavedProgress, saveGameProgress } from './utils/storage';
+import { soundFX } from './utils/sound';
+
+export default function App() {
+  const [screen, setScreen] = useState<AppScreen>('MENU');
+  const [savedProgress, setSavedProgress] = useState<SavedProgress>(() => loadSavedProgress());
+  const [startRequest, setStartRequest] = useState<{ nonce: number; mode: StartMode }>({
+    nonce: 0,
+    mode: 'level1',
+  });
+  const [outcome, setOutcome] = useState<GameOutcome>('PLAYING');
+  const [hideGame, setHideGame] = useState(true);
+  const [menuEnterInstant, setMenuEnterInstant] = useState(true);
+  const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileActive, setMobileActive] = useState<boolean>(() =>
+    resolveMobileActive(loadSettings().mobileMode)
+  );
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 960,
+    h: typeof window !== 'undefined' ? window.innerHeight : 640,
+  }));
+  const boilFrame = useLineBoilFrame();
+  const boilOn = isLineBoilEnabled();
+  const prefersReducedMotion = useReducedMotion();
+  const saveTriggerRef = useRef<(() => void) | null>(null);
+  const replayTriggerRef = useRef<(() => 1 | 2 | 3 | 4) | null>(null);
+  const joystickRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const wordCount = (savedProgress.discoveredWords ?? []).filter((w) =>
+    ALL_DISCOVERABLE_WORDS.includes(w)
+  ).length;
+  const wordTotal = ALL_DISCOVERABLE_WORDS.length;
+  const prevWordCountRef = useRef<number>(wordCount);
+  const gameEnteredAtRef = useRef<number>(0);
+  const counterControls = useAnimationControls();
+  const [currentRoom, setCurrentRoom] = useState<1 | 2 | 3 | 4>(1);
+  const [wordListOpen, setWordListOpen] = useState(false);
+  const [dictBookOpen, setDictBookOpen] = useState(false);
+  const [holdProgress, setHoldProgress] = useState(0);
+  const holdRafRef = useRef<number | null>(null);
+  const holdStartRef = useRef<number | null>(null);
+  const holdPointerIdRef = useRef<number | null>(null);
+  const menuSlideWrapRef = useRef<HTMLDivElement | null>(null);
+  const appMenuFeBlurRef = useRef<SVGFEGaussianBlurElement | null>(null);
+
+  const cancelCounterHold = useCallback(() => {
+    if (holdRafRef.current !== null) {
+      cancelAnimationFrame(holdRafRef.current);
+      holdRafRef.current = null;
+    }
+    holdStartRef.current = null;
+    holdPointerIdRef.current = null;
+    setHoldProgress(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (holdRafRef.current !== null) {
+        cancelAnimationFrame(holdRafRef.current);
+      }
+    };
+  }, []);
+
+  const prevScreenRef = useRef<AppScreen>(screen);
+  useEffect(() => {
+    const prevScreen = prevScreenRef.current;
+    prevScreenRef.current = screen;
+    if (screen === 'GAME') {
+      if (prevScreen !== 'GAME') {
+        gameEnteredAtRef.current = performance.now();
+      }
+    } else {
+      setWordListOpen(false);
+      cancelCounterHold();
+      prevWordCountRef.current = wordCount;
+    }
+  }, [screen, wordCount, cancelCounterHold]);
+
+  useEffect(() => {
+    const el = menuSlideWrapRef.current;
+    const fe = appMenuFeBlurRef.current;
+    if (
+      screen !== 'MENU' ||
+      menuEnterInstant ||
+      prefersReducedMotion ||
+      !settings.motionBlur ||
+      !el ||
+      !fe
+    ) {
+      if (el) el.style.filter = '';
+      if (fe) fe.setAttribute('stdDeviation', '0 0');
+      return;
+    }
+
+    el.style.filter = 'url(#app-menu-slide-blur)';
+    const DUR_MS = 520;
+    const start = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const u = Math.min(1, (now - start) / DUR_MS);
+      // Spring velocity envelope peaking cleanly during fast vertical descent
+      const envelope = Math.sin(Math.pow(u, 0.45) * Math.PI);
+      const blurY = Math.max(0, 7.5 * envelope);
+      fe.setAttribute('stdDeviation', `0 ${blurY.toFixed(2)}`);
+      if (u < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        el.style.filter = '';
+        fe.setAttribute('stdDeviation', '0 0');
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      el.style.filter = '';
+      fe.setAttribute('stdDeviation', '0 0');
+    };
+  }, [screen, menuEnterInstant, prefersReducedMotion, settings.motionBlur]);
+
+  useEffect(() => {
+    if (screen !== 'GAME') {
+      prevWordCountRef.current = wordCount;
+      return;
+    }
+    if (wordCount > prevWordCountRef.current) {
+      const settled = performance.now() - gameEnteredAtRef.current > 180;
+      prevWordCountRef.current = wordCount;
+      if (!settled) return;
+
+      counterControls.stop();
+      counterControls.set({ scale: 1, y: 0, rotate: 0 });
+      void counterControls.start(
+        prefersReducedMotion
+          ? {
+              scale: [1, 1.08, 1],
+              transition: { duration: 0.25, ease: 'easeOut' },
+            }
+          : {
+              scale: [1, 1.2, 0.94, 1.04, 1],
+              y: [0, -5, 2, -1, 0],
+              rotate: [0, -4, 3, -1.2, 0],
+              transition: {
+                duration: 0.42,
+                times: [0, 0.22, 0.52, 0.78, 1],
+                ease: 'easeOut',
+              },
+            }
+      );
+      return;
+    }
+    prevWordCountRef.current = wordCount;
+  }, [wordCount, screen, counterControls, prefersReducedMotion]);
+
+  const isRotated = viewport.h > viewport.w;
+  const stageW = isRotated ? viewport.h : viewport.w;
+  const stageH = isRotated ? viewport.w : viewport.h;
+  setStageMetrics(isRotated, stageW, stageH);
+
+  useEffect(() => {
+    const syncViewport = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onFirstTouch = () => {
+      soundFX.unlock();
+      window.removeEventListener('touchstart', onFirstTouch, true);
+    };
+    window.addEventListener('touchstart', onFirstTouch, true);
+    return () => window.removeEventListener('touchstart', onFirstTouch, true);
+  }, []);
+
+  useEffect(() => {
+    saveSettings(settings);
+    setLineBoilEnabled(settings.frameByFrame);
+    setMotionBlurEnabled(settings.motionBlur);
+    setPaperTheme(settings.paperTheme);
+    soundFX.setVolume(settings.volume);
+  }, [settings]);
+
+  useEffect(() => {
+    const syncMobile = () => {
+      setMobileActive(resolveMobileActive(settings.mobileMode));
+    };
+    syncMobile();
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+    window.addEventListener('resize', syncMobile);
+    if (mq) {
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', syncMobile);
+      } else if (typeof mq.addListener === 'function') {
+        mq.addListener(syncMobile);
+      }
+    }
+    return () => {
+      window.removeEventListener('resize', syncMobile);
+      if (mq) {
+        if (typeof mq.removeEventListener === 'function') {
+          mq.removeEventListener('change', syncMobile);
+        } else if (typeof mq.removeListener === 'function') {
+          mq.removeListener(syncMobile);
+        }
+      }
+    };
+  }, [settings.mobileMode]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('pref-mobile-mode', mobileActive);
+  }, [mobileActive]);
+
+  useEffect(() => {
+    if (!settingsOpen && !wordListOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (wordListOpen) {
+          soundFX.playModalToggle(false);
+          setWordListOpen(false);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, wordListOpen]);
+
+  const showJoystick =
+    mobileActive &&
+    screen === 'GAME' &&
+    outcome === 'PLAYING' &&
+    !settingsOpen &&
+    !wordListOpen &&
+    !dictBookOpen;
+  useEffect(() => {
+    if (!showJoystick) {
+      joystickRef.current = { x: 0, y: 0 };
+    }
+  }, [showJoystick]);
+
+  const handleJoystickChange = useCallback((vec: { x: number; y: number }) => {
+    joystickRef.current = vec;
+  }, []);
+
+  const handleSaveProgress = useCallback(
+    (snapshot: {
+      currentRoom: 1 | 2 | 3 | 4;
+      tiles: LetterTile[];
+      hasSteeredTa: boolean;
+      hasCompletedTac?: boolean;
+      hasSeenAc?: boolean;
+    }) => {
+      setSavedProgress((prev) => {
+        const nextUnlocked = Math.max(prev.unlockedLevel, snapshot.currentRoom) as 1 | 2 | 3 | 4;
+        const next: SavedProgress = {
+          unlockedLevel: nextUnlocked,
+          hasSteeredTa: Boolean(prev.hasSteeredTa || snapshot.hasSteeredTa),
+          achievements: prev.achievements ?? [],
+          achievementRooms: prev.achievementRooms ?? {},
+          discoveredWords: prev.discoveredWords ?? [],
+          shownDictionaryWords: (snapshot as any).shownDictionaryWords ?? prev.shownDictionaryWords ?? [],
+          savedState: {
+            currentRoom: snapshot.currentRoom,
+            hasCompletedTac: Boolean(snapshot.hasCompletedTac),
+            hasSeenAc: Boolean(snapshot.hasSeenAc),
+            tiles: snapshot.tiles.map((t) => ({
+              id: t.id,
+              char: t.char,
+              x: t.x,
+              y: t.y,
+              seed: t.seed,
+            })),
+          },
+        };
+        saveGameProgress(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleUnlockAchievement = useCallback((title: string, room: 1 | 2 | 3 | 4) => {
+    setSavedProgress((prev) => {
+      const existing = prev.achievements ?? [];
+      if (existing.includes(title)) return prev;
+      const next: SavedProgress = {
+        ...prev,
+        achievements: [...existing, title],
+        achievementRooms: {
+          ...(prev.achievementRooms ?? {}),
+          [title]: room,
+        },
+        discoveredWords: prev.discoveredWords ?? [],
+      };
+      saveGameProgress(next);
+      return next;
+    });
+  }, []);
+
+  const handleDiscoverWords = useCallback((words: string[]) => {
+    if (words.length === 0) return;
+    setSavedProgress((prev) => {
+      const existing = prev.discoveredWords ?? [];
+      const existingSet = new Set(existing);
+      const added = words.filter((w) => !existingSet.has(w));
+      if (added.length === 0) return prev;
+      const next: SavedProgress = {
+        ...prev,
+        discoveredWords: [...existing, ...added],
+      };
+      saveGameProgress(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetRoomAchievements = useCallback((room: 1 | 2 | 3 | 4) => {
+    setSavedProgress((prev) => {
+      const filtered = filterAchievementsWithoutRoom(
+        prev.achievements,
+        prev.achievementRooms,
+        room
+      );
+      const next: SavedProgress = {
+        ...prev,
+        achievements: filtered.achievements,
+        achievementRooms: filtered.achievementRooms,
+        discoveredWords: prev.discoveredWords ?? [],
+      };
+      saveGameProgress(next);
+      return next;
+    });
+  }, []);
+
+  const handlePlay = useCallback(
+    (mode: StartMode) => {
+      if (mode === 'level2' && savedProgress.unlockedLevel < 2) return;
+      if (mode === 'level3' && savedProgress.unlockedLevel < 3) return;
+      if (mode === 'level4' && savedProgress.unlockedLevel < 4) return;
+
+      const safeMode: StartMode =
+        mode === 'continue' &&
+        savedProgress.savedState &&
+        savedProgress.savedState.currentRoom > savedProgress.unlockedLevel
+          ? 'level1'
+          : mode;
+
+      if (safeMode === 'restart') {
+        const resetTiles = createContinuousWorldTiles();
+        setSavedProgress(() => {
+          const fresh: SavedProgress = {
+            unlockedLevel: 1,
+            hasSteeredTa: false,
+            achievements: [],
+            achievementRooms: {},
+            discoveredWords: [],
+            savedState: {
+              currentRoom: 1,
+              hasCompletedTac: false,
+              hasSeenAc: false,
+              tiles: resetTiles.map((t) => ({
+                id: t.id,
+                char: t.char,
+                x: t.x,
+                y: t.y,
+                seed: t.seed,
+              })),
+            },
+          };
+          saveGameProgress(fresh);
+          return fresh;
+        });
+      } else if (
+        safeMode === 'level1' ||
+        safeMode === 'level2' ||
+        safeMode === 'level3' ||
+        safeMode === 'level4'
+      ) {
+        const targetRoom: 1 | 2 | 3 | 4 =
+          safeMode === 'level4'
+            ? 4
+            : safeMode === 'level3'
+              ? 3
+              : safeMode === 'level2'
+                ? 2
+                : 1;
+        setSavedProgress((prev) => {
+          const nextTiles =
+            targetRoom === 4
+              ? createLevel4Tiles()
+              : targetRoom === 3
+                ? createLevel3Tiles()
+                : targetRoom === 2
+                  ? createLevel2Tiles()
+                  : createContinuousWorldTiles();
+
+          const filtered = filterAchievementsWithoutRoom(
+            prev.achievements,
+            prev.achievementRooms,
+            targetRoom
+          );
+
+          const next: SavedProgress = {
+            unlockedLevel: prev.unlockedLevel,
+            hasSteeredTa: prev.hasSteeredTa,
+            achievements: filtered.achievements,
+            achievementRooms: filtered.achievementRooms,
+            discoveredWords: prev.discoveredWords ?? [],
+            savedState: {
+              currentRoom: targetRoom,
+              hasCompletedTac: targetRoom >= 3,
+              hasSeenAc: false,
+              tiles: nextTiles.map((t) => ({
+                id: t.id,
+                char: t.char,
+                x: t.x,
+                y: t.y,
+                seed: t.seed,
+              })),
+            },
+          };
+          saveGameProgress(next);
+          return next;
+        });
+      }
+
+      setOutcome('PLAYING');
+      setStartRequest((prev) => ({ nonce: prev.nonce + 1, mode: safeMode }));
+      const shouldShowIntro = safeMode === 'level1' || safeMode === 'restart';
+      setHideGame(true);
+      setScreen(shouldShowIntro ? 'INTRO' : 'LOADING');
+    },
+    [savedProgress.unlockedLevel, savedProgress.savedState]
+  );
+
+  const handleResetProgress = useCallback(() => {
+    const fresh: SavedProgress = {
+      unlockedLevel: 1,
+      hasSteeredTa: false,
+      achievements: [],
+      achievementRooms: {},
+      discoveredWords: [],
+      savedState: null,
+    };
+    setSavedProgress(fresh);
+    saveGameProgress(fresh);
+    setOutcome('PLAYING');
+    setHideGame(true);
+    setStartRequest((prev) => ({ nonce: prev.nonce + 1, mode: 'restart' }));
+  }, []);
+
+  const handleIntroComplete = useCallback(() => {
+    setHideGame(true);
+    setScreen('LOADING');
+  }, []);
+
+  const handleLoadingComplete = useCallback(() => {
+    setHideGame(false);
+    setScreen('GAME');
+  }, []);
+
+  const handleOverlayBackToMenu = useCallback(() => {
+    soundFX.playBackToMenu();
+    setMenuEnterInstant(true);
+    setHideGame(true);
+    setScreen('MENU');
+  }, []);
+
+  const handleBackToMenu = useCallback(() => {
+    soundFX.playBackToMenu();
+    saveTriggerRef.current?.();
+    setOutcome('PLAYING');
+    setDictBookOpen(false);
+    setMenuEnterInstant(false);
+    setScreen('MENU');
+  }, []);
+
+  const handleReplay = useCallback(() => {
+    setDictBookOpen(false);
+    setOutcome('PLAYING');
+    const replayedRoom = replayTriggerRef.current?.();
+    if (replayedRoom === 1) {
+      setHideGame(false);
+      setScreen('INTRO');
+    }
+  }, []);
+
+  const fadeSec = prefersReducedMotion ? 0.2 : 0.75;
+  const gearWobble = boilOn ? (boilFrame === 1 ? 6 : boilFrame === 2 ? -6 : -1) : 0;
+
+  return (
+    <div
+      onContextMenu={(e) => e.preventDefault()}
+      className="fixed inset-0 bg-[#fffef8] text-[#261810] overflow-hidden select-none"
+    >
+      {/* Rotated 90deg clockwise automatically when viewport is narrower than square (portrait phones) */}
+      <div
+        style={
+          isRotated
+            ? {
+                position: 'absolute',
+                left: '50%',
+                top: '50%',
+                width: `${stageW}px`,
+                height: `${stageH}px`,
+                transform: 'translate(-50%, -50%) rotate(90deg)',
+                transformOrigin: 'center center',
+              }
+            : {
+                position: 'relative',
+                width: '100%',
+                height: '100%',
+              }
+        }
+        className="bg-[#fffef8] overflow-hidden"
+      >
+      {/* Game View slides left when Dictionary Book opens from the right wall */}
+      <motion.div
+        initial={false}
+        animate={{ x: dictBookOpen ? '-100%' : '0%' }}
+        transition={{ type: 'spring', stiffness: 280, damping: 32, mass: 0.9 }}
+        className={`absolute inset-0 bg-[#fffef8] ${
+          hideGame ? 'invisible pointer-events-none' : ''
+        }`}
+      >
+        <div className="absolute top-4 left-4 z-10 flex items-center gap-2.5">
+          <SketchButton
+            variant="secondary"
+            seed={14}
+            shadowOffset={3}
+            onClick={handleBackToMenu}
+            ariaLabel="quay về màn hình chính"
+            className="w-11 h-11 flex items-center justify-center"
+          >
+            <span
+              style={{ transform: `rotate(${-gearWobble * 0.7}deg)` }}
+              className="inline-flex"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </span>
+          </SketchButton>
+
+          <SketchButton
+            variant="secondary"
+            seed={28}
+            shadowOffset={3}
+            onClick={handleReplay}
+            ariaLabel="đặt lại màn hiện tại"
+            title="đặt lại màn hiện tại"
+            className="w-11 h-11 flex items-center justify-center"
+          >
+            <span
+              style={{ transform: `rotate(${gearWobble * 0.85}deg)` }}
+              className="inline-flex"
+            >
+              <RotateCcw className="w-5 h-5" />
+            </span>
+          </SketchButton>
+        </div>
+
+        <GameCanvas
+          isActive={screen === 'GAME'}
+          isPaused={settingsOpen || wordListOpen || dictBookOpen}
+          startRequest={startRequest}
+          savedProgress={savedProgress}
+          outcome={outcome}
+          onOutcomeChange={setOutcome}
+          onSaveProgress={handleSaveProgress}
+          onUnlockAchievement={handleUnlockAchievement}
+          onResetRoomAchievements={handleResetRoomAchievements}
+          onDiscoverWords={handleDiscoverWords}
+          onRoomChange={setCurrentRoom}
+          saveTriggerRef={saveTriggerRef}
+          replayTriggerRef={replayTriggerRef}
+          slowerSpeed={settings.slowerSpeed}
+          showDictionary={settings.showDictionary}
+          largerView={mobileActive}
+          joystickRef={joystickRef}
+        />
+
+        {/* Hand-drawn bookmark tab sticking out from the right wall edge at bottom-right */}
+        {screen === 'GAME' && !dictBookOpen && (
+          <motion.button
+            type="button"
+            onClick={() => {
+              soundFX.playModalToggle(true);
+              setDictBookOpen(true);
+            }}
+            aria-label="mở quyển từ điển"
+            title="mở từ điển"
+            initial={false}
+            whileHover={{ x: -6 }}
+            whileTap={{ x: -2, scale: 0.98 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 24 }}
+            className="absolute right-[-28px] bottom-[10px] sm:bottom-[14px] z-20 cursor-pointer focus:outline-none group"
+          >
+            <div className="relative flex items-center h-[36px] sm:h-[40px] pl-6 pr-8 sm:pl-7 sm:pr-10 text-[#fffef8]">
+              <svg
+                viewBox="0 0 160 40"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 w-full h-full overflow-visible drop-shadow-[-2px_3px_0_rgba(38,24,16,0.2)]"
+              >
+                <path
+                  d="M 160 2 L 4 2 Q 2 2 4 5 L 17 20 L 4 35 Q 2 38 4 38 L 160 38 Z"
+                  fill="#261810"
+                  stroke="#261810"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                />
+                {/* Inner dashed stitch line */}
+                <path
+                  d="M 160 7 L 13 7 L 23 20 L 13 33 L 160 33"
+                  fill="none"
+                  stroke="rgba(255, 254, 248, 0.35)"
+                  strokeWidth="1.2"
+                  strokeDasharray="3.5 3.5"
+                />
+              </svg>
+              <span className="relative z-10 flex items-center gap-1.5 text-[12px] sm:text-[13.5px] font-bold whitespace-nowrap tracking-wide">
+                <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={2.2} />
+                <span className="translate-y-[0.5px]">từ điển</span>
+              </span>
+            </div>
+          </motion.button>
+        )}
+      </motion.div>
+
+      {/* Right-side Dictionary Book Screen sliding in from the right edge */}
+      <motion.div
+        initial={false}
+        animate={{ x: dictBookOpen ? '0%' : '100%' }}
+        transition={{ type: 'spring', stiffness: 280, damping: 32, mass: 0.9 }}
+        aria-hidden={!dictBookOpen}
+        className={`absolute inset-0 z-20 ${dictBookOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
+      >
+        <DictionaryBookScreen
+          open={dictBookOpen && screen === 'GAME'}
+          discoveredWords={savedProgress.discoveredWords ?? []}
+          onClose={() => setDictBookOpen(false)}
+        />
+      </motion.div>
+
+      {/* Main Menu always stays solid underneath intro/loading fade-in overlays */}
+      <svg
+        width="0"
+        height="0"
+        aria-hidden="true"
+        className="pointer-events-none absolute opacity-0"
+      >
+        <defs>
+          <filter
+            id="app-menu-slide-blur"
+            filterUnits="objectBoundingBox"
+            x="-10%"
+            y="-35%"
+            width="120%"
+            height="170%"
+          >
+            <feGaussianBlur ref={appMenuFeBlurRef} in="SourceGraphic" stdDeviation="0 0" />
+          </filter>
+        </defs>
+      </svg>
+      <AnimatePresence initial={false}>
+        {screen === 'MENU' && (
+          <motion.div
+            ref={menuSlideWrapRef}
+            key="menu"
+            initial={menuEnterInstant ? { y: 0, opacity: 1 } : { y: '-100%', opacity: 1 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ opacity: 1, transition: { duration: fadeSec + 0.1 } }}
+            transition={{ type: 'spring', stiffness: 280, damping: 28 }}
+            className="absolute inset-0 z-30 bg-[#fffef8]"
+          >
+            <MainMenu
+              savedProgress={savedProgress}
+              onPlay={handlePlay}
+              onResetGame={handleResetProgress}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Atmospheric black fade curtain & intro before Level 1 */}
+      <AnimatePresence custom={screen}>
+        {screen === 'INTRO' && (
+          <motion.div
+            key="intro"
+            custom={screen}
+            variants={{
+              hidden: { opacity: 0 },
+              visible: {
+                opacity: 1,
+                transition: { duration: fadeSec, ease: 'easeInOut' },
+              },
+              exit: (nextScreen: AppScreen) =>
+                nextScreen === 'MENU'
+                  ? { opacity: 0, transition: { duration: prefersReducedMotion ? 0.15 : 0.35, ease: 'easeInOut' } }
+                  : { opacity: 1, transition: { duration: fadeSec + 0.1 } },
+            }}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="fixed inset-0 z-40 bg-[#170e09]"
+          >
+            <IntroSequence
+              onComplete={handleIntroComplete}
+              onBackToMenu={handleOverlayBackToMenu}
+              slowerSpeed={settings.slowerSpeed}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Loading screen with Vietnamese syllable fact tip before game starts */}
+      <AnimatePresence>
+        {screen === 'LOADING' && (
+          <LoadingScreen
+            key="loading"
+            onComplete={handleLoadingComplete}
+            onBackToMenu={handleOverlayBackToMenu}
+            slowerSpeed={settings.slowerSpeed}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Virtual joystick in mobile mode while actively playing */}
+      {showJoystick && (
+        <VirtualJoystick
+          onChange={handleJoystickChange}
+          size={124}
+        />
+      )}
+
+      {/* Top-right numbers-only counter during Gameplay (hold 3s to view all words in room) */}
+      {screen === 'GAME' && !dictBookOpen && (
+        <div
+          onPointerDown={(e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            e.stopPropagation();
+            cancelCounterHold();
+            holdPointerIdRef.current = e.pointerId;
+            holdStartRef.current = performance.now();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore pointer capture issues
+            }
+            const HOLD_MS = 3000;
+            const tick = (now: number) => {
+              if (holdStartRef.current === null) return;
+              const elapsed = now - holdStartRef.current;
+              const prog = Math.min(1, elapsed / HOLD_MS);
+              setHoldProgress(prog);
+              if (elapsed >= HOLD_MS) {
+                cancelCounterHold();
+                soundFX.playModalToggle(true);
+                setWordListOpen(true);
+                return;
+              }
+              holdRafRef.current = requestAnimationFrame(tick);
+            };
+            holdRafRef.current = requestAnimationFrame(tick);
+          }}
+          onPointerUp={(e) => {
+            if (holdPointerIdRef.current === e.pointerId) {
+              cancelCounterHold();
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (holdPointerIdRef.current === e.pointerId) {
+              cancelCounterHold();
+            }
+          }}
+          onLostPointerCapture={() => {
+            cancelCounterHold();
+          }}
+          className="fixed top-4 right-[70px] z-20 pointer-events-auto cursor-pointer touch-none select-none"
+          aria-label="nhấn giữ 3 giây để xem danh sách từ trong màn"
+        >
+          <motion.div animate={counterControls}>
+            <SketchFrame
+              seed={96}
+              fill="#fffef8"
+              stroke="#261810"
+              strokeWidth={2.2}
+              shadowOffset={3}
+              wobble={0.95}
+              className="inline-block text-base font-bold text-[#261810]"
+            >
+              <div className="relative h-11 px-3.5 flex items-center justify-center">
+                {holdProgress > 0 && (
+                  <span
+                    aria-hidden="true"
+                    style={{ width: `${Math.round(holdProgress * 100)}%` }}
+                    className="pointer-events-none absolute inset-y-0 left-0 bg-[#261810]/15"
+                  />
+                )}
+                <span className="relative z-10 tabular-nums leading-none translate-y-[1px] inline-flex items-baseline">
+                  <motion.span
+                    key={wordCount}
+                    initial={prefersReducedMotion ? false : { scale: 1.32, y: -2 }}
+                    animate={{ scale: 1, y: 0 }}
+                    transition={{ type: 'spring', stiffness: 440, damping: 22 }}
+                    className="font-num inline-block"
+                  >
+                    {wordCount}
+                  </motion.span>
+                  /
+                  <span className="font-num">{wordTotal}</span>
+                </span>
+              </div>
+            </SketchFrame>
+          </motion.div>
+        </div>
+      )}
+
+      {/* Top-right Settings button on Menu and during Gameplay */}
+      {(screen === 'MENU' || screen === 'GAME') && (
+        <div className="fixed top-4 right-4 z-50">
+          <SketchButton
+            variant="secondary"
+            seed={91}
+            shadowOffset={3}
+            onClick={() => setSettingsOpen(true)}
+            ariaLabel="cài đặt"
+            title="cài đặt"
+            className="w-11 h-11 flex items-center justify-center"
+          >
+            <span
+              style={{ transform: `rotate(${gearWobble}deg)` }}
+              className="inline-flex"
+            >
+              <Settings className="w-5 h-5" />
+            </span>
+          </SketchButton>
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onChange={setSettings}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <WordListModal
+        open={wordListOpen && screen === 'GAME'}
+        room={currentRoom}
+        discoveredWords={savedProgress.discoveredWords ?? []}
+        onClose={() => {
+          soundFX.playModalToggle(false);
+          setWordListOpen(false);
+        }}
+      />
+      </div>
+
+      {/* Hand-drawn sketch cursor stays outside rotated stage to track real pointer coords */}
+      <SketchCursor />
+    </div>
+  );
+}

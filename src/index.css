@@ -1,0 +1,314 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #fffef8;
+    color: #261810;
+    font-family: 'Mynerve', cursive, sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+strong,
+b,
+.font-semibold,
+.font-bold,
+.font-extrabold,
+.font-black {
+  font-family: 'Mansalva', 'Mynerve', cursive, sans-serif;
+  font-weight: 400;
+}
+
+.font-num {
+  font-family: 'Gluten', 'Mynerve', cursive, sans-serif;
+}
+
+html.sketch-cursor-active,
+html.sketch-cursor-active * {
+  cursor: none !important;
+}
+
+@keyframes introCharFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.intro-char-fade {
+  animation: introCharFadeIn 560ms ease-out both;
+}
+
+.intro-char-fade-fast {
+  animation: introCharFadeIn 180ms ease-out both;
+}
+
+html.pref-mobile-mode {
+  font-size: 112%;
+}
+
+input[type='range'].sketch-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 22px;
+  background: transparent;
+}
+
+input[type='range'].sketch-slider:focus-visible {
+  outline: 2px dashed #261810;
+  outline-offset: 2px;
+}
+
+input[type='range'].sketch-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  background: #fffef8;
+  border: 2px solid #261810;
+  border-radius: 999px;
+}
+
+input[type='range'].sketch-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -8px;
+  background: #261810;
+  border: 2px solid #261810;
+  border-radius: 4px;
+  box-shadow: 2px 2px 0 rgba(38, 24, 16, 0.25);
+  transition: transform 120ms ease;
+}
+
+input[type='range'].sketch-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type='range'].sketch-slider::-moz-range-track {
+  height: 6px;
+  background: #fffef8;
+  border: 2px solid #261810;
+  border-radius: 999px;
+}
+
+input[type='range'].sketch-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  background: #261810;
+  border: 2px solid #261810;
+  border-radius: 4px;
+  box-shadow: 2px 2px 0 rgba(38, 24, 16, 0.25);
+  transition: transform 120ms ease;
+}
+
+input[type='range'].sketch-slider::-moz-range-thumb:hover {
+  transform: scale(1.1);
+}
+
+.sketch-scroll-hide {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sketch-scroll-hide::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #fffef8;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #261810;
+  border: 2px solid #fffef8;
+  border-radius: 3px;
+}
+
+/* Crisp black-and-white "giấy in" paper theme */
+html[data-paper-theme='print'],
+html[data-paper-theme='print'] body,
+html[data-paper-theme='print'] #root {
+  background-color: #ffffff;
+  color: #111111;
+}
+
+html[data-paper-theme='print'] .bg-\[\#fffef8\] {
+  background-color: #ffffff !important;
+}
+html[data-paper-theme='print'] .bg-\[\#fffef8\]\/80 {
+  background-color: rgba(255, 255, 255, 0.8) !important;
+}
+html[data-paper-theme='print'] .bg-\[\#fffef8\]\/82 {
+  background-color: rgba(255, 255, 255, 0.82) !important;
+}
+html[data-paper-theme='print'] .bg-\[\#fffef8\]\/85 {
+  background-color: rgba(255, 255, 255, 0.85) !important;
+}
+html[data-paper-theme='print'] .bg-\[\#fffef8\]\/88 {
+  background-color: rgba(255, 255, 255, 0.88) !important;
+}
+html[data-paper-theme='print'] .bg-\[\#261810\] {
+  background-color: #111111 !important;
+}
+html[data-paper-theme='print'] .bg-\[\#261810\]\/15 {
+  background-color: rgba(17, 17, 17, 0.15) !important;
+}
+html[data-paper-theme='print'] .bg-\[\#170e09\] {
+  background-color: #000000 !important;
+}
+html[data-paper-theme='print'] .border-\[\#261810\]\/15 {
+  border-color: rgba(17, 17, 17, 0.15) !important;
+}
+
+html[data-paper-theme='print'] .text-\[\#261810\] {
+  color: #111111 !important;
+}
+html[data-paper-theme='print'] .text-\[\#261810\]\/60 {
+  color: rgba(17, 17, 17, 0.6) !important;
+}
+html[data-paper-theme='print'] .text-\[\#261810\]\/70 {
+  color: rgba(17, 17, 17, 0.7) !important;
+}
+html[data-paper-theme='print'] .text-\[\#312016\] {
+  color: #1c1c1c !important;
+}
+html[data-paper-theme='print'] .text-\[\#3d291d\] {
+  color: #2b2b2b !important;
+}
+html[data-paper-theme='print'] .text-\[\#4a3324\] {
+  color: #363636 !important;
+}
+html[data-paper-theme='print'] .text-\[\#594030\] {
+  color: #4a4a4a !important;
+}
+html[data-paper-theme='print'] .text-\[\#7f6857\] {
+  color: #6e6e6e !important;
+}
+html[data-paper-theme='print'] .text-\[\#917a68\] {
+  color: #828282 !important;
+}
+html[data-paper-theme='print'] .text-\[\#fffef8\] {
+  color: #ffffff !important;
+}
+html[data-paper-theme='print'] .text-\[\#fffef8\]\/60 {
+  color: rgba(255, 255, 255, 0.6) !important;
+}
+html[data-paper-theme='print'] .text-\[\#fcfbf2\] {
+  color: #fafafa !important;
+}
+
+/* SVG hand-drawn frames, buttons, cursors, sliders & icons */
+html[data-paper-theme='print'] svg [fill='#fffef8'],
+html[data-paper-theme='print'] svg [fill='#FFFef8'] {
+  fill: #ffffff !important;
+}
+html[data-paper-theme='print'] svg [fill='#fcfbf2'] {
+  fill: #fafafa !important;
+}
+html[data-paper-theme='print'] svg [fill='#f6f4e8'] {
+  fill: #f3f3f3 !important;
+}
+html[data-paper-theme='print'] svg [fill='#f2efe0'] {
+  fill: #ededed !important;
+}
+html[data-paper-theme='print'] svg [fill='#e9e6d6'] {
+  fill: #e3e3e3 !important;
+}
+html[data-paper-theme='print'] svg [fill='#261810'] {
+  fill: #111111 !important;
+}
+html[data-paper-theme='print'] svg [fill='#38251a'] {
+  fill: #222222 !important;
+}
+html[data-paper-theme='print'] svg [fill='#594030'] {
+  fill: #4a4a4a !important;
+}
+html[data-paper-theme='print'] svg [fill='#7f6857'] {
+  fill: #6e6e6e !important;
+}
+html[data-paper-theme='print'] svg [fill='#917a68'] {
+  fill: #828282 !important;
+}
+html[data-paper-theme='print'] svg [fill='rgba(38, 24, 16, 0.86)'] {
+  fill: rgba(17, 17, 17, 0.86) !important;
+}
+html[data-paper-theme='print'] svg [fill='rgba(38, 24, 16, 0.22)'] {
+  fill: rgba(17, 17, 17, 0.22) !important;
+}
+html[data-paper-theme='print'] svg [fill='rgba(38, 24, 16, 0.18)'] {
+  fill: rgba(17, 17, 17, 0.18) !important;
+}
+html[data-paper-theme='print'] svg [fill='rgba(255, 254, 248, 0.16)'] {
+  fill: rgba(255, 255, 255, 0.16) !important;
+}
+
+html[data-paper-theme='print'] svg [stroke='#fffef8'] {
+  stroke: #ffffff !important;
+}
+html[data-paper-theme='print'] svg [stroke='#fcfbf2'] {
+  stroke: #fafafa !important;
+}
+html[data-paper-theme='print'] svg [stroke='#261810'] {
+  stroke: #111111 !important;
+}
+html[data-paper-theme='print'] svg [stroke='#594030'] {
+  stroke: #4a4a4a !important;
+}
+html[data-paper-theme='print'] svg [stroke='#917a68'] {
+  stroke: #828282 !important;
+}
+html[data-paper-theme='print'] svg [stroke='rgba(38, 24, 16, 0.25)'] {
+  stroke: rgba(17, 17, 17, 0.25) !important;
+}
+html[data-paper-theme='print'] svg [stroke='rgba(38, 24, 16, 0.28)'] {
+  stroke: rgba(17, 17, 17, 0.28) !important;
+}
+html[data-paper-theme='print'] svg [stroke='rgba(38, 24, 16, 0.34)'] {
+  stroke: rgba(17, 17, 17, 0.34) !important;
+}
+html[data-paper-theme='print'] svg [stroke='rgba(38, 24, 16, 0.35)'] {
+  stroke: rgba(17, 17, 17, 0.35) !important;
+}
+html[data-paper-theme='print'] svg [stroke='rgba(252, 251, 242, 0.42)'] {
+  stroke: rgba(250, 250, 250, 0.42) !important;
+}
+
+html[data-paper-theme='print'] input[type='range'].sketch-slider:focus-visible {
+  outline-color: #111111;
+}
+html[data-paper-theme='print'] input[type='range'].sketch-slider::-webkit-slider-runnable-track,
+html[data-paper-theme='print'] input[type='range'].sketch-slider::-moz-range-track {
+  background: #ffffff;
+  border-color: #111111;
+}
+html[data-paper-theme='print'] input[type='range'].sketch-slider::-webkit-slider-thumb,
+html[data-paper-theme='print'] input[type='range'].sketch-slider::-moz-range-thumb {
+  background: #111111;
+  border-color: #111111;
+  box-shadow: 2px 2px 0 rgba(17, 17, 17, 0.25);
+}
+html[data-paper-theme='print'] ::-webkit-scrollbar-track {
+  background: #ffffff;
+}
+html[data-paper-theme='print'] ::-webkit-scrollbar-thumb {
+  background: #111111;
+  border-color: #ffffff;
+}

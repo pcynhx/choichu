@@ -1,0 +1,6470 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { BookOpen, X } from 'lucide-react';
+import {
+  applyTileDrop,
+  clampTileToRoom,
+  computeWordGroups,
+  createContinuousWorldTiles,
+  createLevel2Tiles,
+  createLevel3Tiles,
+  createLevel4Tiles,
+  DragZone,
+  ensureRoom2Tiles,
+  findSnapCandidate,
+  getTileDragZone,
+  getTileTopHeight,
+  getTileTotalHeight,
+  getZoneBounds,
+  isToneChar,
+  isVowelForTone,
+  TONE_STACK_OFFSET_Y,
+  WORLD_CONFIG,
+} from '../engine/wordLogic';
+import { SketchButton, SketchFrame } from './SketchUI';
+import {
+  ALL_DISCOVERABLE_WORDS,
+  DragState,
+  filterAchievementsWithoutRoom,
+  GameOutcome,
+  LetterTile,
+  MoveRipple,
+  SavedProgress,
+  StartMode,
+  TUA_ACHIEVEMENT_ID,
+  TUA_ACHIEVEMENT_OVERFLOW_TEXT,
+  VUA_TIENG_VIET_ACHIEVEMENT_ID,
+  WORD_DICTIONARY,
+  WordDictionaryEntry,
+} from '../types/game';
+import {
+  beginSpeechBubbleFrame,
+  draw25DTile,
+  draw25DTileShadow,
+  drawAcDevilHorns,
+  drawAtAceOfSpades,
+  drawCaSingingNotes,
+  drawCaSacFriedFish,
+  drawCatSandGrains,
+  drawQuoShadowSwipe,
+  drawTuaSacWaterDrops,
+  drawFatUSacGroup,
+  drawFatUSacGroupShadow,
+  drawFloorCandy,
+  drawHintAskBubble,
+  drawMoveRipples,
+  drawOtFireEffect,
+  drawOtFloorAndWallScorch,
+  drawPagedDialogueBubble,
+  drawQLetterCaption,
+  drawQuatShoutBubbles,
+  drawRewindOverlay,
+  drawRoom2GuideSignboard,
+  drawRoomRimsAndPassage,
+  drawSnapPreview,
+  drawSpeechBubble,
+  drawSpotlightOverlay,
+  drawStaticContinuousWorld,
+  drawToSpiderwebs,
+  drawTuPlayingCards,
+  drawWordAuraAndGlow,
+  drawWordOutline,
+  FireParticle,
+  getRoom2GuideSignboardRect,
+  HintChoiceRect,
+  QuatShoutBubble,
+  SandGrain,
+  TuCardSpec,
+} from '../utils/sketchDraw';
+import { drawWithDirectionalBlur, isMotionBlurEnabled } from '../utils/motionBlur';
+import { hydrateTiles } from '../utils/storage';
+import { soundFX } from '../utils/sound';
+import { clientToElementLocal } from '../utils/viewport';
+import {
+  getVirtualCursorCoords,
+  isMouseOrPenPointer,
+  isVirtualCursorActive,
+  resolvePointerClientCoords,
+} from '../utils/virtualCursor';
+
+const VIEW_W = 960;
+const VIEW_H = 640;
+const ROOM2_CAMERA_Y = 704;
+const ROOM3_CAMERA_Y = 1408;
+const ROOM4_CAMERA_Y = 2112;
+
+const TAC_DIALOGUE_LINES = [
+  '*úm ba la xì bùa~ **chiệu hồi tác dả**~!*',
+  '**xin chào!**',
+  'tôi là **tác giả**.',
+  'tôi ở đây để có thể nhắn nhủ bạn một chút...',
+  'cảm ơn...',
+  '**cảm ơn bạn** vì đã chơi trò chơi!',
+  '**chúc bạn chơi vui vẻ!**',
+];
+
+const AC_DIALOGUE_LINES = [
+  '**muahahaha!!**',
+  'giúp ta lấy chữ **"t"** rồi đặt ở phía trước đi~!',
+  'ta thưởng **kẹo** cho~!',
+];
+
+function getInitialCameraForRoomAndTiles(
+  room: 1 | 2 | 3 | 4,
+  tiles: LetterTile[]
+): number {
+  const cfg = WORLD_CONFIG;
+  const groups = computeWordGroups(tiles, cfg, null);
+  const pg = groups.find((g) => g.isFirstPerson);
+  const minRoomCamY =
+    room === 4
+      ? ROOM4_CAMERA_Y
+      : room === 3
+        ? ROOM3_CAMERA_Y
+        : room === 2
+          ? ROOM2_CAMERA_Y
+          : 0;
+  if (pg && pg.tiles.length >= 2) {
+    const base = pg.tiles.filter((t) => t.char !== '´');
+    const trackTile = base[0] ?? pg.tiles[0];
+    const ty = trackTile.y;
+    const enter1Start = cfg.room1Bottom - 70;
+    const enter1End = cfg.room2Top;
+    const enter2Start = cfg.room2Bottom - 70;
+    const enter2End = cfg.room3Top;
+    const enter3Start = cfg.room3Bottom - 70;
+    const enter3End = cfg.room4Top;
+    let camY = 0;
+    if (ty <= enter1Start) camY = 0;
+    else if (ty < enter1End) {
+      camY = ((ty - enter1Start) / (enter1End - enter1Start)) * ROOM2_CAMERA_Y;
+    } else if (ty <= enter2Start) camY = ROOM2_CAMERA_Y;
+    else if (ty < enter2End) {
+      camY =
+        ROOM2_CAMERA_Y +
+        ((ty - enter2Start) / (enter2End - enter2Start)) * (ROOM3_CAMERA_Y - ROOM2_CAMERA_Y);
+    } else if (ty <= enter3Start) camY = ROOM3_CAMERA_Y;
+    else if (ty < enter3End) {
+      camY =
+        ROOM3_CAMERA_Y +
+        ((ty - enter3Start) / (enter3End - enter3Start)) * (ROOM4_CAMERA_Y - ROOM3_CAMERA_Y);
+    } else {
+      camY = ROOM4_CAMERA_Y;
+    }
+    return Math.max(minRoomCamY, camY);
+  }
+  return minRoomCamY;
+}
+
+const QUAT_SHOUT_LINES = [
+  'CON GÁI CON ĐỨA BUỘC TÓC CHO GỌN VÀO',
+  'LỚN CHỪNG NÀY RỒI MÀ CÒN PHẢI ĐỂ TAO LÀM HỘ',
+  'KHÔNG CHỊU HỌC THÌ SAU NÀY CHỈ CÓ BỐC CỨT',
+  'NHÌN CON NHÀ NGƯỜI TA KÌA, NHÌN LẠI CON NHÀ MÌNH...',
+  'LÌ XÌ NHÀ BÀ LAN ĐÂU, ĐƯA GIỮ HỘ XEM NÀO',
+  'SUỐT NGÀY TRẦM CẢM VỚI CHẢ SÌ-TRÉT, NGÀY XƯA TAO KHỔ HƠN CHÚNG MÀY NHIỀU',
+  'HỌC CHO MÀY CHỨ HỌC CHO TAO À',
+  'TẠI CÁI ĐIỆN THOẠI ĐẤY! SAU NÀY CÁI ĐIỆN THOẠI NÓ NUÔI MÀY!',
+];
+
+const CARD_RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const CARD_SUITS: ('♠' | '♥' | '♦' | '♣')[] = ['♠', '♥', '♦', '♣'];
+
+function generateRandomTuCards(count = 18): TuCardSpec[] {
+  const cards: TuCardSpec[] = [];
+  for (let i = 0; i < count; i++) {
+    const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+    const dist = 62 + Math.random() * 145;
+    cards.push({
+      rank: CARD_RANKS[Math.floor(Math.random() * CARD_RANKS.length)],
+      suit: CARD_SUITS[Math.floor(Math.random() * CARD_SUITS.length)],
+      dx: Math.cos(ang) * dist,
+      dy: Math.sin(ang) * dist * 0.78,
+      angle: (Math.random() - 0.5) * 1.4,
+      seed: 1000 + i * 37,
+    });
+  }
+  return cards;
+}
+
+function shuffledQuatQueue(): string[] {
+  const arr = [...QUAT_SHOUT_LINES];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+interface HistoryFrame {
+  time: number;
+  currentRoom: 1 | 2 | 3 | 4;
+  cameraY: number;
+  lockedDoor1: boolean;
+  lockedDoor2: boolean;
+  lockedDoor3: boolean;
+  hasCreatedRoom1Qua: boolean;
+  hasCreatedRoom3Qua: boolean;
+  hasCreatedToSac: boolean;
+  hasCompletedTac: boolean;
+  hasSeenAc: boolean;
+  tiles: { id: string; char: string; x: number; y: number; seed: number }[];
+}
+
+interface RewindState {
+  elapsed: number;
+  slowMoDur: number;
+  rewindDur: number;
+  fromTime: number;
+  toTime: number;
+  frames: HistoryFrame[];
+}
+
+function makeHistoryFrame(
+  tiles: LetterTile[],
+  currentRoom: 1 | 2 | 3 | 4,
+  cameraY: number,
+  time: number,
+  lockedDoor1: boolean,
+  lockedDoor2: boolean,
+  lockedDoor3: boolean,
+  hasCreatedRoom1Qua: boolean,
+  hasCreatedRoom3Qua: boolean,
+  hasCreatedToSac: boolean,
+  hasCompletedTac: boolean,
+  hasSeenAc: boolean
+): HistoryFrame {
+  return {
+    time,
+    currentRoom,
+    cameraY,
+    lockedDoor1,
+    lockedDoor2,
+    lockedDoor3,
+    hasCreatedRoom1Qua,
+    hasCreatedRoom3Qua,
+    hasCreatedToSac,
+    hasCompletedTac,
+    hasSeenAc,
+    tiles: tiles.map((t) => ({ id: t.id, char: t.char, x: t.x, y: t.y, seed: t.seed })),
+  };
+}
+
+const SAND_ZONE_LIST: DragZone[] = [
+  'room1',
+  'hallway',
+  'room2',
+  'hallway2',
+  'room3',
+  'hallway3',
+  'room4',
+];
+
+const SAND_ZONE_INDEX: Record<DragZone, number> = {
+  room1: 0,
+  hallway: 1,
+  room2: 2,
+  hallway2: 3,
+  room3: 4,
+  hallway3: 5,
+  room4: 6,
+};
+
+function getParticleRoomBounds(
+  zone: DragZone,
+  cfg: typeof WORLD_CONFIG
+): { minX: number; maxX: number; minY: number; floorY: number } {
+  if (zone === 'hallway') {
+    return {
+      minX: cfg.passageLeft + 2,
+      maxX: cfg.passageRight - 2,
+      minY: cfg.room1Bottom - 16,
+      floorY: cfg.room2Top - 2,
+    };
+  }
+  if (zone === 'hallway2') {
+    return {
+      minX: cfg.passageLeft + 2,
+      maxX: cfg.passageRight - 2,
+      minY: cfg.room2Bottom - 16,
+      floorY: cfg.room3Top - 2,
+    };
+  }
+  if (zone === 'hallway3') {
+    return {
+      minX: cfg.passageLeft + 2,
+      maxX: cfg.passageRight - 2,
+      minY: cfg.room3Bottom - 16,
+      floorY: cfg.room4Top - 2,
+    };
+  }
+  const top =
+    zone === 'room1'
+      ? cfg.room1Top
+      : zone === 'room2'
+        ? cfg.room2Top
+        : zone === 'room3'
+          ? cfg.room3Top
+          : cfg.room4Top;
+  const bottom =
+    zone === 'room1'
+      ? cfg.room1Bottom
+      : zone === 'room2'
+        ? cfg.room2Bottom
+        : zone === 'room3'
+          ? cfg.room3Bottom
+          : cfg.room4Bottom;
+  return {
+    minX: cfg.roomLeft + 2,
+    maxX: cfg.roomRight - 2,
+    minY: top + 4,
+    floorY: bottom - 2,
+  };
+}
+
+function safeSetPointerCapture(el: HTMLCanvasElement, pointerId: number) {
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    // Ignore expired/unsupported pointer capture in embedded frames
+  }
+}
+
+function safeReleasePointerCapture(el: HTMLCanvasElement, pointerId: number) {
+  try {
+    if (el.hasPointerCapture(pointerId)) {
+      el.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Ignore already-released pointer capture
+  }
+}
+
+interface GameCanvasProps {
+  isActive: boolean;
+  isPaused?: boolean;
+  startRequest: { nonce: number; mode: StartMode };
+  savedProgress: SavedProgress;
+  outcome: GameOutcome;
+  onOutcomeChange: (outcome: GameOutcome) => void;
+  onSaveProgress: (snapshot: {
+    currentRoom: 1 | 2 | 3 | 4;
+    tiles: LetterTile[];
+    hasSteeredTa: boolean;
+    hasCompletedTac?: boolean;
+    hasSeenAc?: boolean;
+  }) => void;
+  onUnlockAchievement: (title: string, room: 1 | 2 | 3 | 4) => void;
+  onResetRoomAchievements: (room: 1 | 2 | 3 | 4) => void;
+  onDiscoverWords: (words: string[]) => void;
+  onRoomChange?: (room: 1 | 2 | 3 | 4) => void;
+  saveTriggerRef: React.MutableRefObject<(() => void) | null>;
+  replayTriggerRef: React.MutableRefObject<(() => 1 | 2 | 3 | 4) | null>;
+  slowerSpeed?: boolean;
+  showDictionary?: boolean;
+  largerView?: boolean;
+  joystickRef?: React.MutableRefObject<{ x: number; y: number }>;
+}
+
+export const GameCanvas: React.FC<GameCanvasProps> = ({
+  isActive,
+  isPaused = false,
+  startRequest,
+  savedProgress,
+  outcome,
+  onSaveProgress,
+  onUnlockAchievement,
+  onResetRoomAchievements,
+  onDiscoverWords,
+  onRoomChange,
+  saveTriggerRef,
+  replayTriggerRef,
+  slowerSpeed = false,
+  showDictionary = true,
+  largerView = false,
+  joystickRef,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const camBlurAlignRef = useRef<HTMLDivElement | null>(null);
+  const camBlurUnalignRef = useRef<HTMLDivElement | null>(null);
+  const camFeBlurRef = useRef<SVGFEGaussianBlurElement | null>(null);
+  const camBlurStateRef = useRef({ vx: 0, vy: 0, blur: 0, active: false });
+  const tileVelRef = useRef<Map<string, { vx: number; vy: number; blur: number }>>(new Map());
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const prefersReducedMotionRef = useRef(prefersReducedMotion);
+  prefersReducedMotionRef.current = prefersReducedMotion;
+  const [banner, setBanner] = useState<{ text: string; key: number } | null>(null);
+  const [achievementBanner, setAchievementBanner] = useState<{ text: string; key: number } | null>(null);
+  const [dictToasts, setDictToasts] = useState<{ entry: WordDictionaryEntry; id: number }[]>([]);
+  const [expandedDict, setExpandedDict] = useState<{ entry: WordDictionaryEntry; id: number } | null>(null);
+  const [guideSignOpen, setGuideSignOpen] = useState(false);
+  const guideSignPressedPointerIdRef = useRef<number | null>(null);
+  const guideBackdropPointerIdRef = useRef<number | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+  const achTimerRef = useRef<number | null>(null);
+  const dictTimersRef = useRef<Map<number, number>>(new Map());
+  const nextDictIdRef = useRef(1);
+  const onSaveProgressRef = useRef(onSaveProgress);
+  onSaveProgressRef.current = onSaveProgress;
+  const onUnlockAchievementRef = useRef(onUnlockAchievement);
+  onUnlockAchievementRef.current = onUnlockAchievement;
+  const onResetRoomAchievementsRef = useRef(onResetRoomAchievements);
+  onResetRoomAchievementsRef.current = onResetRoomAchievements;
+  const onDiscoverWordsRef = useRef(onDiscoverWords);
+  onDiscoverWordsRef.current = onDiscoverWords;
+  const onRoomChangeRef = useRef(onRoomChange);
+  onRoomChangeRef.current = onRoomChange;
+  const savedProgressRef = useRef(savedProgress);
+  savedProgressRef.current = savedProgress;
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const prevIsActiveRef = useRef(false);
+  const isPausedRef = useRef(isPaused);
+  isPausedRef.current = isPaused;
+  const slowerSpeedRef = useRef(slowerSpeed);
+  slowerSpeedRef.current = slowerSpeed;
+  const showDictionaryRef = useRef(showDictionary);
+  showDictionaryRef.current = showDictionary;
+  const largerViewRef = useRef(largerView);
+  largerViewRef.current = largerView;
+  const resizeRef = useRef<(() => void) | null>(null);
+  const finishPointerRef = useRef<((pointerId: number) => void) | null>(null);
+  const syncVirtualCursorRef = useRef<(() => void) | null>(null);
+  const pressedPointerIdsRef = useRef<Set<number>>(new Set());
+
+  const clearCamMotionBlur = useCallback(() => {
+    const cs = camBlurStateRef.current;
+    cs.vx = 0;
+    cs.vy = 0;
+    cs.blur = 0;
+    if (cs.active) {
+      cs.active = false;
+      const alignEl = camBlurAlignRef.current;
+      const unalignEl = camBlurUnalignRef.current;
+      const feBlur = camFeBlurRef.current;
+      if (alignEl) {
+        alignEl.style.filter = '';
+        alignEl.style.transform = '';
+      }
+      if (unalignEl) {
+        unalignEl.style.transform = '';
+      }
+      if (feBlur) {
+        feBlur.setAttribute('stdDeviation', '0 0');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isPaused || !isActive) {
+      clearCamMotionBlur();
+    }
+    if (isPaused) {
+      const s = stateRef.current;
+      s.activePointerId = null;
+      s.drag = null;
+      s.floorSteering = false;
+      s.sandDragging = false;
+      s.lastSandPointer = null;
+      s.velX = 0;
+      s.velY = 0;
+      pressedPointerIdsRef.current.clear();
+    }
+  }, [isPaused, isActive, clearCamMotionBlur]);
+
+  useEffect(() => {
+    resizeRef.current?.();
+  }, [largerView]);
+
+  const showBanner = useCallback((text: string) => {
+    if (bannerTimerRef.current) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    setBanner({ text, key: Date.now() });
+    bannerTimerRef.current = window.setTimeout(() => {
+      setBanner(null);
+      bannerTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const clearAllDictToasts = useCallback(() => {
+    dictTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    dictTimersRef.current.clear();
+    setDictToasts([]);
+    setExpandedDict(null);
+  }, []);
+
+  const showDictionaryToast = useCallback((word: string) => {
+    if (!showDictionaryRef.current) return;
+    const entry = WORD_DICTIONARY[word];
+    if (!entry) return;
+
+    const currentShown = savedProgressRef.current.shownDictionaryWords ?? [];
+    if (currentShown.includes(word)) return;
+
+    const nextShown = [...currentShown, word];
+    savedProgressRef.current = {
+      ...savedProgressRef.current,
+      shownDictionaryWords: nextShown,
+    };
+    onSaveProgressRef.current({
+      ...savedProgressRef.current,
+      shownDictionaryWords: nextShown,
+    } as any);
+
+    const id = nextDictIdRef.current++;
+    setDictToasts((prev) => {
+      // Deduplicate same word if already visible by moving fresh copy to bottom, cap stack at 4
+      const filtered = prev.filter((item) => item.entry.word !== entry.word);
+      const next = [...filtered, { entry, id }];
+      if (next.length > 4) {
+        const dropped = next.shift();
+        if (dropped) {
+          const oldTimer = dictTimersRef.current.get(dropped.id);
+          if (oldTimer !== undefined) {
+            window.clearTimeout(oldTimer);
+            dictTimersRef.current.delete(dropped.id);
+          }
+        }
+      }
+      return next;
+    });
+    const duration = entry.note ? 6800 : 5200;
+    const timer = window.setTimeout(() => {
+      dictTimersRef.current.delete(id);
+      setDictToasts((prev) => prev.filter((item) => item.id !== id));
+    }, duration);
+    dictTimersRef.current.set(id, timer);
+  }, []);
+
+  const expandDictToast = useCallback((item: { entry: WordDictionaryEntry; id: number }) => {
+    const timer = dictTimersRef.current.get(item.id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      dictTimersRef.current.delete(item.id);
+    }
+    soundFX.playModalToggle(true);
+    setDictToasts((prev) => prev.filter((t) => t.id !== item.id));
+    setExpandedDict(item);
+  }, []);
+
+  const closeExpandedDict = useCallback(() => {
+    setExpandedDict(null);
+  }, []);
+
+  useEffect(() => {
+    if (!showDictionary) {
+      clearAllDictToasts();
+    }
+  }, [showDictionary, clearAllDictToasts]);
+
+  const triggerAchievement = useCallback(
+    (title: string, roomOverride?: 1 | 2 | 3 | 4) => {
+      const achRoom = roomOverride ?? stateRef.current.currentRoom;
+      const already = savedProgressRef.current.achievements?.includes(title);
+      onUnlockAchievementRef.current(title, achRoom);
+      if (!already) {
+        const nextAchievements = [...(savedProgressRef.current.achievements ?? []), title];
+        savedProgressRef.current = {
+          ...savedProgressRef.current,
+          achievements: nextAchievements,
+          achievementRooms: {
+            ...(savedProgressRef.current.achievementRooms ?? {}),
+            [title]: achRoom,
+          },
+        };
+        soundFX.playAchievement();
+        if (achTimerRef.current) {
+          window.clearTimeout(achTimerRef.current);
+        }
+        setAchievementBanner({ text: title, key: Date.now() + Math.random() });
+        achTimerRef.current = window.setTimeout(() => {
+          setAchievementBanner(null);
+          achTimerRef.current = null;
+        }, 3400);
+
+        if (title !== VUA_TIENG_VIET_ACHIEVEMENT_ID) {
+          const discoveredSet = new Set(savedProgressRef.current.discoveredWords ?? []);
+          const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => discoveredSet.has(w));
+          const prereqDone = [
+            'toi biet noi tieng viet',
+            'viên cẹo của ác nhân!',
+            'có con cá chiên',
+            TUA_ACHIEVEMENT_ID,
+          ].every((id) => nextAchievements.includes(id));
+          if (allWordsDone && prereqDone && !nextAchievements.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
+            triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
+          }
+        }
+      }
+    },
+    []
+  );
+
+  const stateRef = useRef<{
+    tiles: LetterTile[];
+    drag: DragState | null;
+    dragZone: DragZone;
+    activePointerId: number | null;
+    activePointerType: string;
+    pointerInsideCanvas: boolean;
+    hoveredTileId: string | null;
+    floorSteering: boolean;
+    steerClientX: number;
+    steerClientY: number;
+    ripples: MoveRipple[];
+    velX: number;
+    velY: number;
+    trailTimer: number;
+    passageAnim: number;
+    passage2Anim: number;
+    passage3Anim: number;
+    quaAnim: number;
+    tauAnim: number;
+    auAnim: number;
+    tuAnim: number;
+    auRedTimer: number;
+    auRedTileIds: Set<string>;
+    aSacAnim: number;
+    aSacPanic: {
+      aId: string;
+      toneId: string;
+      vx: number;
+      vy: number;
+      timer: number;
+      shoutCooldown: number;
+    } | null;
+    oSacAnim: number;
+    oSacTiltTimer: number;
+    oSacTiltAnim: number;
+    oSacTileIds: Set<string>;
+    oSacTiltPivot: { x: number; y: number } | null;
+    taSacAnim: number;
+    otAnim: number;
+    otRedAnim: number;
+    otRedTileIds: Set<string>;
+    otFireTiles: LetterTile[];
+    otFireParticles: FireParticle[];
+    otFireSpawnAccum: number;
+    atCardAnim: number;
+    atCardTimer: number;
+    atCardTiles: LetterTile[];
+    quaSacTimer: number;
+    quaSacScale: number;
+    quaSacTileIds: Set<string>;
+    quaSacPivot: { x: number; y: number } | null;
+    uSacFatAnim: number;
+    uSacTileIds: Set<string>;
+    uSacPair: { uId: string; toneId: string } | null;
+    uaAnim: number;
+    uaYellowAnim: number;
+    uaYellowTileIds: Set<string>;
+    utScaleTimer: number;
+    utScale: number;
+    utScaleTileIds: Set<string>;
+    utScalePivot: { x: number; y: number } | null;
+    toWebAnim: number;
+    toWebOrigin: { x: number; y: number };
+    toWebBounds: { minX: number; maxX: number; minY: number; maxY: number };
+    tuCardsAnim: number;
+    tuCardsOrigin: { x: number; y: number };
+    tuCardsBounds: { minX: number; maxX: number; minY: number; maxY: number };
+    tuCardsList: TuCardSpec[];
+    quatBubbles: QuatShoutBubble[];
+    quatSpawnTimer: number;
+    quatNextId: number;
+    quatQueue: string[];
+    quatAnchor: { x: number; y: number };
+    room3StuckTimer: number;
+    q3HintPhase: 'idle' | 'asking' | 'showing' | 'declined';
+    q3PromptAnim: number;
+    q3HintAnim: number;
+    q3YesRect: HintChoiceRect | null;
+    q3NoRect: HintChoiceRect | null;
+    hoveredQ3Choice: 'yes' | 'no' | null;
+    taHintAnim: number;
+    hasSteeredTa: boolean;
+    hadRoom1Qua: boolean;
+    hadRoom3Qua: boolean;
+    lastTauGroupId: string | null;
+    lastAuGroupId: string | null;
+    lastTuGroupId: string | null;
+    lastTuaGroupId: string | null;
+    lastASacGroupId: string | null;
+    lastOSacGroupId: string | null;
+    lastAtGroupId: string | null;
+    lastOtGroupId: string | null;
+    lastQuaSacGroupId: string | null;
+    lastQuatGroupId: string | null;
+    lastTaSacGroupId: string | null;
+    lastToGroupId: string | null;
+    lastTuSacGroupId: string | null;
+    lastUSacGroupId: string | null;
+    lastUaGroupId: string | null;
+    lastUtGroupId: string | null;
+    lastTacGroupId: string | null;
+    lastAcGroupId: string | null;
+    lastCaGroupId: string | null;
+    lastCaSacGroupId: string | null;
+    lastCatGroupId: string | null;
+    lastQuoGroupId: string | null;
+    lastTuaSacGroupId: string | null;
+    lastDictGroupIds: Set<string>;
+    hasCompletedTac: boolean;
+    hasSeenAc: boolean;
+    tacCutscene: {
+      step: number;
+      dimAnim: number;
+      spotX: number;
+      spotY: number;
+      spotRadius: number;
+      tileIds: string[];
+      tId: string;
+      aId: string;
+      cId: string;
+      toneId: string;
+      prevRect: HintChoiceRect | null;
+      nextRect: HintChoiceRect | null;
+      hoveredArrow: 'prev' | 'next' | null;
+      spawnCandyAfter: boolean;
+    } | null;
+    tacEjectImmuneIds: Set<string>;
+    tacEjectImmuneTimer: number;
+    acAnim: number;
+    acTiles: LetterTile[];
+    acStep: number;
+    acPrevRect: HintChoiceRect | null;
+    acNextRect: HintChoiceRect | null;
+    hoveredAcArrow: 'prev' | 'next' | null;
+    floorCandy: { x: number; y: number; popAnim: number; hovered: boolean } | null;
+    caAnim: number;
+    caTimer: number;
+    caTiles: LetterTile[];
+    caSacAnim: number;
+    caSacTimer: number;
+    caSacTiles: LetterTile[];
+    caSacFishHovered: boolean;
+    catEmitter: {
+      x: number;
+      y: number;
+      floorY: number;
+      zone: DragZone;
+      timer: number;
+      accum: number;
+    } | null;
+    catGrains: SandGrain[];
+    catWriteIdx: number;
+    sandActive: boolean;
+    sandSorted: boolean;
+    lastSandSoundAt: number;
+    lastSandPointer: { x: number; y: number } | null;
+    sandDragging: boolean;
+    tuaSacEmitter: {
+      x: number;
+      y: number;
+      floorY: number;
+      zone: DragZone;
+      timer: number;
+      accum: number;
+    } | null;
+    tuaSacDrops: SandGrain[];
+    waterWriteIdx: number;
+    waterActive: boolean;
+    waterSorted: boolean;
+    lastWaterSoundAt: number;
+    quoSwipe: {
+      elapsed: number;
+      duration: number;
+    } | null;
+    elapsedGameTime: number;
+    historyTimer: number;
+    history: HistoryFrame[];
+    rewind: RewindState | null;
+    cameraX: number;
+    cameraY: number;
+    acCameraFocus: boolean;
+    currentRoom: 1 | 2 | 3 | 4;
+    introFade: number;
+    viewTransform: { scale: number; offsetX: number; offsetY: number };
+    dpr: number;
+    dragVelX: number;
+    dragVelY: number;
+    lastDragX: number;
+    lastDragY: number;
+    lastDragTime: number;
+    wasAnyTileMoving: boolean;
+    lastHitSoundAt: number;
+    lastWallSoundAt: number;
+    lastHoverSoundAt: number;
+    hadQ3Hint: boolean;
+    hadAnyQua: boolean;
+    hadDoor1Open: boolean;
+    hadDoor2Open: boolean;
+    hadDoor3Open: boolean;
+    lockedDoor1: boolean;
+    lockedDoor2: boolean;
+    lockedDoor3: boolean;
+    hasCreatedRoom1Qua: boolean;
+    hasCreatedRoom3Qua: boolean;
+    hasCreatedToSac: boolean;
+    firstPersonNoticeTimer: number;
+    firstPersonNoticeAnim: number;
+    firstPersonNoticeWord: string | null;
+    prevNonTaFirstPersonText: string | null;
+    room1NoPlayerTimer: number;
+    room1NoPlayerHintAnim: number;
+    hadRoom1NoPlayerHint: boolean;
+    hasShownTaSplitHint: boolean;
+    taSplitHintTimer: number;
+    taSplitHintAnim: number;
+    dragStartedFromTa: boolean;
+    hoveredRoom2Signboard: boolean;
+    fireCrackleTimer: number;
+    stepDistAccum: number;
+  }>({
+    tiles: createContinuousWorldTiles(),
+    drag: null,
+    dragZone: 'room1',
+    activePointerId: null,
+    activePointerType: 'mouse',
+    pointerInsideCanvas: false,
+    hoveredTileId: null,
+    floorSteering: false,
+    steerClientX: 0,
+    steerClientY: 0,
+    ripples: [],
+    velX: 0,
+    velY: 0,
+    trailTimer: 0,
+    passageAnim: 0,
+    passage2Anim: 0,
+    passage3Anim: 0,
+    quaAnim: 1,
+    tauAnim: 0,
+    auAnim: 0,
+    tuAnim: 0,
+    auRedTimer: 0,
+    auRedTileIds: new Set(),
+    aSacAnim: 0,
+    aSacPanic: null,
+    oSacAnim: 0,
+    oSacTiltTimer: 0,
+    oSacTiltAnim: 0,
+    oSacTileIds: new Set(),
+    oSacTiltPivot: null,
+    taSacAnim: 0,
+    otAnim: 0,
+    otRedAnim: 0,
+    otRedTileIds: new Set(),
+    otFireTiles: [],
+    otFireParticles: [],
+    otFireSpawnAccum: 0,
+    atCardAnim: 0,
+    atCardTimer: 0,
+    atCardTiles: [],
+    quaSacTimer: 0,
+    quaSacScale: 1,
+    quaSacTileIds: new Set(),
+    quaSacPivot: null,
+    uSacFatAnim: 0,
+    uSacTileIds: new Set(),
+    uSacPair: null,
+    uaAnim: 0,
+    uaYellowAnim: 0,
+    uaYellowTileIds: new Set(),
+    utScaleTimer: 0,
+    utScale: 1,
+    utScaleTileIds: new Set(),
+    utScalePivot: null,
+    toWebAnim: 0,
+    toWebOrigin: { x: 450, y: 1700 },
+    toWebBounds: getZoneBounds('room3', WORLD_CONFIG),
+    tuCardsAnim: 0,
+    tuCardsOrigin: { x: 450, y: 1700 },
+    tuCardsBounds: getZoneBounds('room3', WORLD_CONFIG),
+    tuCardsList: [],
+    quatBubbles: [],
+    quatSpawnTimer: 0,
+    quatNextId: 1,
+    quatQueue: shuffledQuatQueue(),
+    quatAnchor: { x: 450, y: 1660 },
+    room3StuckTimer: 0,
+    q3HintPhase: 'idle',
+    q3PromptAnim: 0,
+    q3HintAnim: 0,
+    q3YesRect: null,
+    q3NoRect: null,
+    hoveredQ3Choice: null,
+    taHintAnim: 1,
+    hasSteeredTa: false,
+    hadRoom1Qua: false,
+    hadRoom3Qua: false,
+    lastTauGroupId: null,
+    lastAuGroupId: null,
+    lastTuGroupId: null,
+    lastTuaGroupId: null,
+    lastASacGroupId: null,
+    lastOSacGroupId: null,
+    lastAtGroupId: null,
+    lastOtGroupId: null,
+    lastQuaSacGroupId: null,
+    lastQuatGroupId: null,
+    lastTaSacGroupId: null,
+    lastToGroupId: null,
+    lastTuSacGroupId: null,
+    lastUSacGroupId: null,
+    lastUaGroupId: null,
+    lastUtGroupId: null,
+    lastTacGroupId: null,
+    lastAcGroupId: null,
+    lastCaGroupId: null,
+    lastCaSacGroupId: null,
+    lastCatGroupId: null,
+    lastQuoGroupId: null,
+    lastTuaSacGroupId: null,
+    lastDictGroupIds: new Set(),
+    hasCompletedTac: false,
+    hasSeenAc: false,
+    tacCutscene: null,
+    tacEjectImmuneIds: new Set(),
+    tacEjectImmuneTimer: 0,
+    acAnim: 0,
+    acTiles: [],
+    acStep: 0,
+    acPrevRect: null,
+    acNextRect: null,
+    hoveredAcArrow: null,
+    floorCandy: null,
+    caAnim: 0,
+    caTimer: 0,
+    caTiles: [],
+    caSacAnim: 0,
+    caSacTimer: 0,
+    caSacTiles: [],
+    caSacFishHovered: false,
+    catEmitter: null,
+    catGrains: [],
+    catWriteIdx: 0,
+    sandActive: false,
+    sandSorted: true,
+    lastSandSoundAt: 0,
+    lastSandPointer: null,
+    sandDragging: false,
+    tuaSacEmitter: null,
+    tuaSacDrops: [],
+    waterWriteIdx: 0,
+    waterActive: false,
+    waterSorted: true,
+    lastWaterSoundAt: 0,
+    quoSwipe: null,
+    elapsedGameTime: 0,
+    historyTimer: 0,
+    history: [],
+    rewind: null,
+    cameraX: 0,
+    cameraY: 0,
+    acCameraFocus: false,
+    currentRoom: 1,
+    introFade: 1,
+    viewTransform: { scale: 1, offsetX: 0, offsetY: 0 },
+    dpr: 1,
+    dragVelX: 0,
+    dragVelY: 0,
+    lastDragX: 0,
+    lastDragY: 0,
+    lastDragTime: 0,
+    wasAnyTileMoving: false,
+    lastHitSoundAt: 0,
+    lastWallSoundAt: 0,
+    lastHoverSoundAt: 0,
+    hadQ3Hint: false,
+    hadAnyQua: false,
+    hadDoor1Open: false,
+    hadDoor2Open: false,
+    hadDoor3Open: false,
+    lockedDoor1: false,
+    lockedDoor2: false,
+    lockedDoor3: false,
+    hasCreatedRoom1Qua: false,
+    hasCreatedRoom3Qua: false,
+    hasCreatedToSac: false,
+    firstPersonNoticeTimer: 0,
+    firstPersonNoticeAnim: 0,
+    firstPersonNoticeWord: null,
+    prevNonTaFirstPersonText: null,
+    room1NoPlayerTimer: 0,
+    room1NoPlayerHintAnim: 0,
+    hadRoom1NoPlayerHint: false,
+    hasShownTaSplitHint: false,
+    taSplitHintTimer: 0,
+    taSplitHintAnim: 0,
+    dragStartedFromTa: false,
+    hoveredRoom2Signboard: false,
+    fireCrackleTimer: 0,
+    stepDistAccum: 0,
+  });
+
+  const resetEasterEggEffects = useCallback((
+    s: typeof stateRef.current,
+    groups: ReturnType<typeof computeWordGroups>,
+    room: 1 | 2 | 3 | 4 = 1,
+    completedTac = false,
+    seenAc = false
+  ) => {
+    const r1Qua = groups.some((g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room1');
+    const r3Qua = groups.some((g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room3');
+
+    s.lockedDoor1 = room >= 2;
+    s.lockedDoor2 = room >= 3;
+    s.lockedDoor3 = room >= 4;
+    s.hasCompletedTac = completedTac || room >= 3;
+    s.hasSeenAc = seenAc;
+
+    s.passageAnim = !s.lockedDoor1 && r1Qua ? 1 : 0;
+    s.passage2Anim = !s.lockedDoor2 && s.hasCompletedTac ? 1 : 0;
+    s.passage3Anim = !s.lockedDoor3 && r3Qua ? 1 : 0;
+    s.quaAnim = r1Qua || r3Qua ? 1 : 0;
+    s.tauAnim = 0;
+    s.auAnim = groups.some((g) => g.isAu) ? 1 : 0;
+    s.tuAnim = groups.some((g) => g.isTu) ? 1 : 0;
+    s.auRedTimer = 0;
+    s.auRedTileIds = new Set();
+
+    s.aSacAnim = groups.some((g) => g.isASac) ? 1 : 0;
+    s.aSacPanic = null;
+    s.oSacAnim = groups.some((g) => g.isOSac) ? 1 : 0;
+    s.oSacTiltTimer = 0;
+    s.oSacTiltAnim = 0;
+    s.oSacTileIds = new Set();
+    s.oSacTiltPivot = null;
+    s.taSacAnim = groups.some((g) => g.isTaSac) ? 1 : 0;
+    s.otAnim = groups.some((g) => g.isOt) ? 1 : 0;
+    s.otRedAnim = groups.some((g) => g.isOt) ? 1 : 0;
+    const otGroup = groups.find((g) => g.isOt);
+    s.otRedTileIds = new Set(otGroup ? otGroup.tiles.map((t) => t.id) : []);
+    s.otFireTiles = otGroup ? [...otGroup.tiles] : [];
+    s.otFireParticles = [];
+    s.otFireSpawnAccum = 0;
+    s.stepDistAccum = 0;
+
+    const atGroup = groups.find((g) => g.isAt);
+    s.atCardAnim = atGroup ? 1 : 0;
+    s.atCardTimer = atGroup ? 3.0 : 0;
+    s.atCardTiles = atGroup ? [...atGroup.tiles] : [];
+
+    s.quaSacTimer = 0;
+    s.quaSacScale = 1;
+    s.quaSacTileIds = new Set();
+    s.quaSacPivot = null;
+
+    const uSacGroup = groups.find((g) => g.isUSac);
+    s.uSacFatAnim = uSacGroup ? 1 : 0;
+    s.uSacTileIds = new Set(uSacGroup ? uSacGroup.tiles.map((t) => t.id) : []);
+    const uInit = uSacGroup?.tiles.find((t) => t.char === 'u');
+    const toneInit = uSacGroup?.tiles.find((t) => isToneChar(t.char));
+    s.uSacPair = uInit && toneInit ? { uId: uInit.id, toneId: toneInit.id } : null;
+
+    const uaGroup = groups.find((g) => g.isUa);
+    s.uaAnim = uaGroup ? 1 : 0;
+    s.uaYellowAnim = uaGroup ? 1 : 0;
+    s.uaYellowTileIds = new Set(uaGroup ? uaGroup.tiles.map((t) => t.id) : []);
+
+    s.utScaleTimer = 0;
+    s.utScale = 1;
+    s.utScaleTileIds = new Set();
+    s.utScalePivot = null;
+
+    s.toWebAnim = 0;
+    s.tuCardsAnim = 0;
+    s.tuCardsList = [];
+    s.quatBubbles = [];
+    s.quatSpawnTimer = 0;
+    s.quatQueue = shuffledQuatQueue();
+    s.room3StuckTimer = 0;
+    s.q3HintPhase = 'idle';
+    s.q3PromptAnim = 0;
+    s.q3HintAnim = 0;
+    s.q3YesRect = null;
+    s.q3NoRect = null;
+    s.hoveredQ3Choice = null;
+    s.hadQ3Hint = false;
+
+    s.tacCutscene = null;
+    s.tacEjectImmuneIds = new Set();
+    s.tacEjectImmuneTimer = 0;
+    s.acCameraFocus = false;
+    const acGroup = groups.find((g) => g.isAc);
+    s.acAnim = acGroup ? 1 : 0;
+    s.acTiles = acGroup ? [...acGroup.tiles] : [];
+    s.acStep = 0;
+    s.acPrevRect = null;
+    s.acNextRect = null;
+    s.hoveredAcArrow = null;
+    s.floorCandy = null;
+
+    const caGroup = groups.find((g) => g.isCa);
+    s.caAnim = caGroup ? 1 : 0;
+    s.caTimer = caGroup ? 3.0 : 0;
+    s.caTiles = caGroup ? [...caGroup.tiles] : [];
+
+    const caSacGroup = groups.find((g) => g.isCaSac);
+    s.caSacAnim = caSacGroup ? 1 : 0;
+    s.caSacTimer = caSacGroup ? 3.0 : 0;
+    s.caSacTiles = caSacGroup ? [...caSacGroup.tiles] : [];
+    s.caSacFishHovered = false;
+
+    s.catEmitter = null;
+    s.catGrains = [];
+    s.catWriteIdx = 0;
+    s.sandActive = false;
+    s.sandSorted = true;
+    s.lastSandPointer = null;
+    s.sandDragging = false;
+    s.tuaSacEmitter = null;
+    s.tuaSacDrops = [];
+    s.waterWriteIdx = 0;
+    s.waterActive = false;
+    s.waterSorted = true;
+    s.quoSwipe = null;
+
+    s.hadRoom1Qua = r1Qua;
+    s.hadRoom3Qua = r3Qua;
+    s.hadAnyQua = groups.some((g) => g.isQua);
+    s.hadDoor1Open = !s.lockedDoor1 && r1Qua;
+    s.hadDoor2Open = !s.lockedDoor2 && s.hasCompletedTac;
+    s.hadDoor3Open = !s.lockedDoor3 && r3Qua;
+    s.hasCreatedRoom1Qua = r1Qua;
+    s.hasCreatedRoom3Qua = r3Qua;
+    s.hasCreatedToSac = groups.some((g) => g.isToSac);
+    const preNonTa = groups.find((g) => g.isFirstPerson && !g.isTa);
+    s.prevNonTaFirstPersonText = preNonTa ? preNonTa.text : null;
+    s.firstPersonNoticeWord = null;
+    s.firstPersonNoticeTimer = 0;
+    s.firstPersonNoticeAnim = 0;
+    s.room1NoPlayerTimer = 0;
+    s.room1NoPlayerHintAnim = 0;
+    s.hadRoom1NoPlayerHint = false;
+    s.hasShownTaSplitHint = false;
+    s.taSplitHintTimer = 0;
+    s.taSplitHintAnim = 0;
+    s.dragStartedFromTa = false;
+    s.hoveredRoom2Signboard = false;
+    s.fireCrackleTimer = 0;
+    s.lastTauGroupId = groups.find((g) => g.isTau)?.id ?? null;
+    s.lastAuGroupId = groups.find((g) => g.isAu)?.id ?? null;
+    s.lastTuGroupId = groups.find((g) => g.isTu)?.id ?? null;
+    s.lastTuaGroupId = groups.find((g) => g.isTua)?.id ?? null;
+    s.lastASacGroupId = groups.find((g) => g.isASac)?.id ?? null;
+    s.lastOSacGroupId = groups.find((g) => g.isOSac)?.id ?? null;
+    s.lastAtGroupId = atGroup?.id ?? null;
+    s.lastOtGroupId = otGroup?.id ?? null;
+    s.lastQuaSacGroupId = groups.find((g) => g.isQuaSac)?.id ?? null;
+    s.lastQuatGroupId = groups.find((g) => g.isQuat)?.id ?? null;
+    s.lastTaSacGroupId = groups.find((g) => g.isTaSac)?.id ?? null;
+    s.lastToGroupId = groups.find((g) => g.isTo)?.id ?? null;
+    s.lastTuSacGroupId = groups.find((g) => g.isTuSac)?.id ?? null;
+    s.lastUSacGroupId = uSacGroup?.id ?? null;
+    s.lastUaGroupId = uaGroup?.id ?? null;
+    s.lastUtGroupId = groups.find((g) => g.isUt)?.id ?? null;
+    s.lastTacGroupId = groups.find((g) => g.isTac)?.id ?? null;
+    s.lastAcGroupId = acGroup?.id ?? null;
+    s.lastCaGroupId = caGroup?.id ?? null;
+    s.lastCaSacGroupId = caSacGroup?.id ?? null;
+    s.lastCatGroupId = groups.find((g) => g.isCat)?.id ?? null;
+    s.lastQuoGroupId = groups.find((g) => g.isQuo)?.id ?? null;
+    s.lastTuaSacGroupId = groups.find((g) => g.isTuaSac)?.id ?? null;
+    s.lastDictGroupIds = new Set(
+      groups.filter((g) => g.isWord && WORD_DICTIONARY[g.text]).map((g) => g.id)
+    );
+  }, []);
+
+  useEffect(() => {
+    saveTriggerRef.current = () => {
+      const s = stateRef.current;
+      onSaveProgressRef.current({
+        currentRoom: s.currentRoom,
+        tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+        hasSteeredTa: s.hasSteeredTa,
+        hasCompletedTac: s.hasCompletedTac,
+        hasSeenAc: s.hasSeenAc,
+      });
+    };
+    return () => {
+      saveTriggerRef.current = null;
+    };
+  }, [saveTriggerRef]);
+
+  useEffect(() => {
+    replayTriggerRef.current = () => {
+      const s = stateRef.current;
+      const room = s.currentRoom;
+      const resetTiles =
+        room === 4
+          ? createLevel4Tiles()
+          : room === 3
+            ? createLevel3Tiles()
+            : room === 2
+              ? createLevel2Tiles()
+              : createContinuousWorldTiles();
+      const groups = computeWordGroups(resetTiles, WORLD_CONFIG, null);
+
+      s.tiles = resetTiles;
+      s.drag = null;
+      s.activePointerId = null;
+      s.dragZone =
+        room === 4
+          ? 'room4'
+          : room === 3
+            ? 'room3'
+            : room === 2
+              ? 'room2'
+              : 'room1';
+      s.hoveredTileId = null;
+      s.floorSteering = false;
+      s.steerClientX = 0;
+      s.steerClientY = 0;
+      s.ripples = [];
+      s.velX = 0;
+      s.velY = 0;
+      s.trailTimer = 0;
+      if (room === 1) {
+        s.hasSteeredTa = false;
+        s.taHintAnim = 1;
+      } else {
+        s.taHintAnim = 0;
+      }
+      resetEasterEggEffects(s, groups, room, room >= 3, false);
+
+      s.elapsedGameTime = 0;
+      s.historyTimer = 0;
+      const camY = getInitialCameraForRoomAndTiles(room, resetTiles);
+      s.cameraX = 0;
+      s.cameraY = camY;
+      tileVelRef.current.clear();
+      clearCamMotionBlur();
+      onRoomChangeRef.current?.(room);
+      s.history = [
+        makeHistoryFrame(
+          resetTiles,
+          room,
+          camY,
+          0,
+          s.lockedDoor1,
+          s.lockedDoor2,
+          s.lockedDoor3,
+          s.hasCreatedRoom1Qua,
+          s.hasCreatedRoom3Qua,
+          s.hasCreatedToSac,
+          s.hasCompletedTac,
+          s.hasSeenAc
+        ),
+      ];
+      s.rewind = null;
+      s.introFade = room === 1 ? 0 : 0.65;
+      s.dragVelX = 0;
+      s.dragVelY = 0;
+      s.lastDragX = 0;
+      s.lastDragY = 0;
+      s.lastDragTime = 0;
+      s.wasAnyTileMoving = false;
+      s.lastHitSoundAt = 0;
+
+      if (achTimerRef.current) {
+        window.clearTimeout(achTimerRef.current);
+        achTimerRef.current = null;
+      }
+      setAchievementBanner(null);
+      clearAllDictToasts();
+      const filtered = filterAchievementsWithoutRoom(
+        savedProgressRef.current.achievements,
+        savedProgressRef.current.achievementRooms,
+        room
+      );
+      savedProgressRef.current = {
+        ...savedProgressRef.current,
+        achievements: filtered.achievements,
+        achievementRooms: filtered.achievementRooms,
+      };
+      onResetRoomAchievementsRef.current(room);
+
+      if (room !== 1) {
+        soundFX.playReplayReset();
+        showBanner(`màn ${room}`);
+      }
+      onSaveProgressRef.current({
+        currentRoom: room,
+        tiles: resetTiles.map((t) => ({ ...t, trail: [] })),
+        hasSteeredTa: s.hasSteeredTa,
+        hasCompletedTac: s.hasCompletedTac,
+        hasSeenAc: s.hasSeenAc,
+      });
+      return room;
+    };
+    return () => {
+      replayTriggerRef.current = null;
+    };
+  }, [replayTriggerRef, showBanner, resetEasterEggEffects, showDictionaryToast, clearAllDictToasts]);
+
+  useEffect(() => {
+    const s = stateRef.current;
+    if (startRequest.mode === 'restart') {
+      savedProgressRef.current = {
+        ...savedProgressRef.current,
+        unlockedLevel: 1,
+        hasSteeredTa: false,
+        achievements: [],
+        achievementRooms: {},
+        discoveredWords: [],
+      };
+    }
+    const saved = savedProgressRef.current;
+    let initialTiles: LetterTile[];
+    let initialRoom: 1 | 2 | 3 | 4 = 1;
+
+    if (startRequest.mode === 'continue' && saved.savedState) {
+      initialTiles = ensureRoom2Tiles(hydrateTiles(saved.savedState));
+      initialRoom = saved.savedState.currentRoom;
+    } else if (startRequest.mode === 'level4') {
+      initialTiles = createLevel4Tiles();
+      initialRoom = 4;
+    } else if (startRequest.mode === 'level3') {
+      initialTiles = createLevel3Tiles();
+      initialRoom = 3;
+    } else if (startRequest.mode === 'level2') {
+      initialTiles = createLevel2Tiles();
+      initialRoom = 2;
+    } else {
+      initialTiles = createContinuousWorldTiles();
+      initialRoom = 1;
+    }
+
+    const groups = computeWordGroups(initialTiles, WORLD_CONFIG, null);
+
+    const alreadySteered =
+      startRequest.mode !== 'restart' &&
+      (startRequest.mode === 'level2' ||
+        startRequest.mode === 'level3' ||
+        startRequest.mode === 'level4' ||
+        Boolean(saved.hasSteeredTa));
+
+    s.tiles = initialTiles;
+    s.drag = null;
+    s.activePointerId = null;
+    s.dragZone =
+      initialRoom === 4
+        ? 'room4'
+        : initialRoom === 3
+          ? 'room3'
+          : initialRoom === 2
+            ? 'room2'
+            : 'room1';
+    s.hoveredTileId = null;
+    s.floorSteering = false;
+    s.steerClientX = 0;
+    s.steerClientY = 0;
+    s.ripples = [];
+    s.velX = 0;
+    s.velY = 0;
+    s.trailTimer = 0;
+    s.hasSteeredTa = alreadySteered;
+    s.taHintAnim = alreadySteered ? 0 : 1;
+    s.currentRoom = initialRoom;
+    const initCompletedTac =
+      startRequest.mode === 'continue'
+        ? Boolean(saved.savedState?.hasCompletedTac)
+        : initialRoom >= 3;
+    const initSeenAc =
+      startRequest.mode === 'continue' ? Boolean(saved.savedState?.hasSeenAc) : false;
+    resetEasterEggEffects(s, groups, initialRoom, initCompletedTac, initSeenAc);
+
+    s.elapsedGameTime = 0;
+    s.historyTimer = 0;
+    const initCamY = getInitialCameraForRoomAndTiles(initialRoom, initialTiles);
+    s.cameraX = 0;
+    s.cameraY = initCamY;
+    tileVelRef.current.clear();
+    clearCamMotionBlur();
+    onRoomChangeRef.current?.(initialRoom);
+    s.history = [
+      makeHistoryFrame(
+        initialTiles,
+        initialRoom,
+        initCamY,
+        0,
+        s.lockedDoor1,
+        s.lockedDoor2,
+        s.lockedDoor3,
+        s.hasCreatedRoom1Qua,
+        s.hasCreatedRoom3Qua,
+        s.hasCreatedToSac,
+        s.hasCompletedTac,
+        s.hasSeenAc
+      ),
+    ];
+    s.rewind = null;
+    s.introFade =
+      startRequest.mode === 'level1' || startRequest.mode === 'restart' ? 0 : 1;
+    s.dragVelX = 0;
+    s.dragVelY = 0;
+    s.lastDragX = 0;
+    s.lastDragY = 0;
+    s.lastDragTime = 0;
+    s.wasAnyTileMoving = false;
+    s.lastHitSoundAt = 0;
+    if (achTimerRef.current) {
+      window.clearTimeout(achTimerRef.current);
+      achTimerRef.current = null;
+    }
+    setAchievementBanner(null);
+    clearAllDictToasts();
+    const isTaAlreadyKnown =
+      (saved.discoveredWords ?? []).includes('ta') ||
+      (saved.shownDictionaryWords ?? []).includes('ta');
+
+    if (initialRoom === 1 && isActiveRef.current && showDictionaryRef.current && !isTaAlreadyKnown) {
+      showDictionaryToast('ta');
+    }
+    setGuideSignOpen(false);
+  }, [startRequest, resetEasterEggEffects, showDictionaryToast, clearAllDictToasts]);
+
+  useEffect(() => {
+    prevIsActiveRef.current = isActive;
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive || outcome !== 'PLAYING') {
+      setGuideSignOpen(false);
+      if (!isActive) {
+        setExpandedDict(null);
+      }
+    }
+  }, [isActive, outcome]);
+
+  useEffect(() => {
+    if (!guideSignOpen && !expandedDict) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        soundFX.playModalToggle(false);
+        if (expandedDict) {
+          closeExpandedDict();
+        } else {
+          setGuideSignOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [guideSignOpen, expandedDict, closeExpandedDict]);
+
+  useEffect(() => {
+    if (isActive) {
+      showBanner(`màn ${stateRef.current.currentRoom}`);
+    } else {
+      const s = stateRef.current;
+      s.activePointerId = null;
+      s.drag = null;
+      s.floorSteering = false;
+      s.sandDragging = false;
+      s.lastSandPointer = null;
+      setBanner(null);
+      if (bannerTimerRef.current) {
+        window.clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = null;
+      }
+    }
+  }, [isActive, startRequest, showBanner]);
+
+  useEffect(() => {
+    const timersMap = dictTimersRef.current;
+    return () => {
+      if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+      if (achTimerRef.current) window.clearTimeout(achTimerRef.current);
+      timersMap.forEach((t) => window.clearTimeout(t));
+      timersMap.clear();
+    };
+  }, []);
+
+  const outcomeRef = useRef<GameOutcome>(outcome);
+  outcomeRef.current = outcome;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animId = 0;
+    let lastTime = performance.now();
+    let inactiveSince: number | null = isActiveRef.current ? null : lastTime;
+
+    const sandBinCounts = new Map<number, number>();
+    const sandBinTopGrain = new Map<number, SandGrain>();
+
+    const clearInputLocks = () => {
+      const s = stateRef.current;
+      s.activePointerId = null;
+      s.drag = null;
+      s.floorSteering = false;
+      s.sandDragging = false;
+      s.lastSandPointer = null;
+      pressedPointerIdsRef.current.clear();
+      lastTime = performance.now();
+    };
+
+    const handleVisibilityChange = () => {
+      clearInputLocks();
+    };
+
+    const handleWindowPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      pressedPointerIdsRef.current.add(e.pointerId);
+    };
+
+    const handleWindowPointerEnd = (e: PointerEvent) => {
+      pressedPointerIdsRef.current.delete(e.pointerId);
+      const s = stateRef.current;
+      if (s.activePointerId !== null && e.pointerId === s.activePointerId) {
+        finishPointerRef.current?.(e.pointerId);
+      }
+    };
+
+    const resize = () => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, parent.clientWidth);
+      const h = Math.max(1, parent.clientHeight);
+      canvas.width = Math.max(1, Math.floor(w * dpr));
+      canvas.height = Math.max(1, Math.floor(h * dpr));
+
+      const scaleX = w / VIEW_W;
+      const scaleY = h / VIEW_H;
+      const zoom = largerViewRef.current ? 1.12 : 1;
+      const scale = Math.min(scaleX, scaleY) * zoom;
+      const offsetX = (w - VIEW_W * scale) / 2;
+      const offsetY = (h - VIEW_H * scale) / 2;
+      stateRef.current.viewTransform = { scale, offsetX, offsetY };
+      stateRef.current.dpr = dpr;
+    };
+
+    resizeRef.current = resize;
+    resize();
+    window.addEventListener('resize', resize);
+    const parentEl = canvas.parentElement;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && parentEl
+        ? new ResizeObserver(resize)
+        : null;
+    if (parentEl && ro) ro.observe(parentEl);
+    window.addEventListener('blur', clearInputLocks);
+    window.addEventListener('pointerdown', handleWindowPointerDown, true);
+    window.addEventListener('pointerup', handleWindowPointerEnd, true);
+    window.addEventListener('pointercancel', handleWindowPointerEnd, true);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const step = (now: number) => {
+      if (isActiveRef.current) {
+        inactiveSince = null;
+      } else {
+        if (inactiveSince === null) inactiveSince = now;
+        // Let menu slide-down animation finish (~420ms), then pause background work while covered
+        if (now - inactiveSince > 420) {
+          lastTime = now;
+          animId = requestAnimationFrame(step);
+          return;
+        }
+      }
+
+      let didCtxSave = false;
+      try {
+      const rawDt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
+      lastTime = now;
+      const timeSec = now / 1000;
+      const s = stateRef.current;
+      const prevCamX = s.cameraX;
+      const prevCamY = s.cameraY;
+      const cfg = WORLD_CONFIG;
+
+      // Advance active rewind timeline if triggered by "tua"
+      let dt = slowerSpeedRef.current ? rawDt * 0.62 : rawDt;
+      let isRewindingMotion = false;
+      if (s.rewind) {
+        s.rewind.elapsed += rawDt;
+        const rw = s.rewind;
+        if (rw.elapsed < rw.slowMoDur) {
+          dt = rawDt * 0.22;
+        } else if (rw.elapsed < rw.slowMoDur + rw.rewindDur) {
+          isRewindingMotion = true;
+          const frac = (rw.elapsed - rw.slowMoDur) / rw.rewindDur;
+          const eased =
+            frac < 0.5 ? 2 * frac * frac : 1 - Math.pow(-2 * frac + 2, 2) / 2;
+          const scrubTime = rw.fromTime - (rw.fromTime - rw.toTime) * eased;
+          const frames = rw.frames;
+          if (frames.length > 0) {
+            let fA = frames[0];
+            let fB = frames[frames.length - 1];
+            for (let i = 0; i < frames.length - 1; i++) {
+              if (frames[i].time <= scrubTime && frames[i + 1].time >= scrubTime) {
+                fA = frames[i];
+                fB = frames[i + 1];
+                break;
+              }
+            }
+            const span = Math.max(0.0001, fB.time - fA.time);
+            const alpha = Math.max(0, Math.min(1, (scrubTime - fA.time) / span));
+            s.cameraY = fA.cameraY + (fB.cameraY - fA.cameraY) * alpha;
+            for (const tile of s.tiles) {
+              const tA = fA.tiles.find((ft) => ft.id === tile.id);
+              const tB = fB.tiles.find((ft) => ft.id === tile.id);
+              if (tA && tB) {
+                tile.x = tA.x + (tB.x - tA.x) * alpha;
+                tile.y = tA.y + (tB.y - tA.y) * alpha;
+                tile.z = 0;
+                tile.targetZ = 0;
+              }
+            }
+          }
+          dt = rawDt;
+        } else {
+          const targetFrame =
+            rw.frames.find((f) => f.time >= rw.toTime) ?? rw.frames[0];
+          if (targetFrame) {
+            const prevRoom = s.currentRoom;
+            s.currentRoom = targetFrame.currentRoom;
+            s.cameraX = 0;
+            s.cameraY = targetFrame.cameraY;
+            s.lockedDoor1 = targetFrame.lockedDoor1;
+            s.lockedDoor2 = targetFrame.lockedDoor2;
+            s.lockedDoor3 = targetFrame.lockedDoor3;
+            s.hasCreatedRoom1Qua = targetFrame.hasCreatedRoom1Qua;
+            s.hasCreatedRoom3Qua = targetFrame.hasCreatedRoom3Qua;
+            s.hasCreatedToSac = targetFrame.hasCreatedToSac;
+            s.hasCompletedTac = targetFrame.hasCompletedTac;
+            s.hasSeenAc = targetFrame.hasSeenAc;
+            for (const tile of s.tiles) {
+              const snap = targetFrame.tiles.find((ft) => ft.id === tile.id);
+              if (snap) {
+                tile.x = snap.x;
+                tile.y = snap.y;
+                tile.vx = snap.x;
+                tile.vy = snap.y;
+                tile.z = 0;
+                tile.targetZ = 0;
+                tile.flyVx = 0;
+                tile.flyVy = 0;
+                tile.trail = [];
+              }
+            }
+            if (prevRoom !== s.currentRoom) {
+              showBanner(`màn ${s.currentRoom}`);
+              onRoomChangeRef.current?.(s.currentRoom);
+            }
+            s.history = rw.frames.filter((f) => f.time <= rw.toTime);
+            if (s.history.length === 0) {
+              s.history = [targetFrame];
+            }
+            s.elapsedGameTime = targetFrame.time;
+          }
+          s.rewind = null;
+          const restoredGroups = computeWordGroups(s.tiles, cfg, null);
+          const restoredNonTa = restoredGroups.find((g) => g.isFirstPerson && !g.isTa);
+          s.prevNonTaFirstPersonText = restoredNonTa ? restoredNonTa.text : null;
+          s.firstPersonNoticeWord = null;
+          s.firstPersonNoticeTimer = 0;
+          s.firstPersonNoticeAnim = 0;
+          s.acCameraFocus = false;
+          s.room1NoPlayerTimer = 0;
+          s.room1NoPlayerHintAnim = 0;
+          s.hadRoom1NoPlayerHint = false;
+          s.taSplitHintTimer = 0;
+          s.taSplitHintAnim = 0;
+          s.dragStartedFromTa = false;
+          s.hadRoom1Qua = restoredGroups.some(
+            (g) => g.isQua && getTileDragZone(g.tiles[0].y, cfg) === 'room1'
+          );
+          s.hadRoom3Qua = restoredGroups.some(
+            (g) => g.isQua && getTileDragZone(g.tiles[0].y, cfg) === 'room3'
+          );
+          s.lastTauGroupId = restoredGroups.find((g) => g.isTau)?.id ?? null;
+          s.lastAuGroupId = restoredGroups.find((g) => g.isAu)?.id ?? null;
+          s.lastTuGroupId = restoredGroups.find((g) => g.isTu)?.id ?? null;
+          s.lastTuaGroupId = restoredGroups.find((g) => g.isTua)?.id ?? null;
+          s.lastASacGroupId = restoredGroups.find((g) => g.isASac)?.id ?? null;
+          s.lastOSacGroupId = restoredGroups.find((g) => g.isOSac)?.id ?? null;
+          s.lastAtGroupId = restoredGroups.find((g) => g.isAt)?.id ?? null;
+          s.lastOtGroupId = restoredGroups.find((g) => g.isOt)?.id ?? null;
+          s.lastQuaSacGroupId = restoredGroups.find((g) => g.isQuaSac)?.id ?? null;
+          s.lastQuatGroupId = restoredGroups.find((g) => g.isQuat)?.id ?? null;
+          s.lastTaSacGroupId = restoredGroups.find((g) => g.isTaSac)?.id ?? null;
+          s.lastToGroupId = restoredGroups.find((g) => g.isTo)?.id ?? null;
+          s.lastTuSacGroupId = restoredGroups.find((g) => g.isTuSac)?.id ?? null;
+          s.lastUSacGroupId = restoredGroups.find((g) => g.isUSac)?.id ?? null;
+          s.lastUaGroupId = restoredGroups.find((g) => g.isUa)?.id ?? null;
+          s.lastUtGroupId = restoredGroups.find((g) => g.isUt)?.id ?? null;
+          s.lastTacGroupId = restoredGroups.find((g) => g.isTac)?.id ?? null;
+          s.lastAcGroupId = restoredGroups.find((g) => g.isAc)?.id ?? null;
+          s.lastCaGroupId = restoredGroups.find((g) => g.isCa)?.id ?? null;
+          s.lastCaSacGroupId = restoredGroups.find((g) => g.isCaSac)?.id ?? null;
+          s.lastCatGroupId = restoredGroups.find((g) => g.isCat)?.id ?? null;
+          s.lastQuoGroupId = restoredGroups.find((g) => g.isQuo)?.id ?? null;
+          s.lastTuaSacGroupId = restoredGroups.find((g) => g.isTuaSac)?.id ?? null;
+          s.lastDictGroupIds = new Set(
+            restoredGroups.filter((g) => g.isWord && WORD_DICTIONARY[g.text]).map((g) => g.id)
+          );
+          s.atCardTimer = s.lastAtGroupId ? 3.0 : 0;
+          s.caTimer = s.lastCaGroupId ? 3.0 : 0;
+          s.caSacTimer = s.lastCaSacGroupId ? 3.0 : 0;
+          s.catEmitter = null;
+          s.tuaSacEmitter = null;
+          s.quoSwipe = null;
+          s.tacCutscene = null;
+          s.aSacPanic = null;
+          s.oSacTiltTimer = 0;
+          s.oSacTiltAnim = 0;
+          s.oSacTileIds.clear();
+          s.oSacTiltPivot = null;
+          s.q3HintPhase = 'idle';
+          s.q3PromptAnim = 0;
+          s.q3HintAnim = 0;
+          s.q3YesRect = null;
+          s.q3NoRect = null;
+          s.hoveredQ3Choice = null;
+          onSaveProgressRef.current({
+            currentRoom: s.currentRoom,
+            tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+            hasSteeredTa: s.hasSteeredTa,
+            hasCompletedTac: s.hasCompletedTac,
+            hasSeenAc: s.hasSeenAc,
+          });
+          triggerAchievement(TUA_ACHIEVEMENT_ID);
+        }
+      }
+
+      if (s.introFade > 0) {
+        s.introFade = Math.max(0, s.introFade - dt * 2.8);
+      }
+
+      if (s.tacEjectImmuneTimer > 0) {
+        s.tacEjectImmuneTimer = Math.max(0, s.tacEjectImmuneTimer - dt);
+        if (s.tacEjectImmuneTimer === 0) {
+          s.tacEjectImmuneIds.clear();
+        }
+      }
+
+      for (let i = s.ripples.length - 1; i >= 0; i--) {
+        s.ripples[i].age += dt;
+        if (s.ripples[i].age >= 0.48) s.ripples.splice(i, 1);
+      }
+
+      syncVirtualCursorRef.current?.();
+
+      const groups = computeWordGroups(s.tiles, cfg, s.drag?.tileId);
+      const playerGroup = groups.find((g) => g.isFirstPerson);
+      const nonTaFirstPerson = groups.find((g) => g.isFirstPerson && !g.isTa) ?? null;
+      const quaGroups = groups.filter((g) => g.isQua);
+      const room1QuaGroup = quaGroups.find((g) => getTileDragZone(g.tiles[0].y, cfg) === 'room1');
+      const room3QuaGroup = quaGroups.find((g) => getTileDragZone(g.tiles[0].y, cfg) === 'room3');
+
+      const tauGroup = groups.find((g) => g.isTau);
+      const auGroup = groups.find((g) => g.isAu);
+      const tuGroup = groups.find((g) => g.isTu);
+      const tuaGroup = groups.find((g) => g.isTua);
+
+      const aSacGroup = groups.find((g) => g.isASac);
+      const oSacGroup = groups.find((g) => g.isOSac);
+      const atGroup = groups.find((g) => g.isAt);
+      const otGroup = groups.find((g) => g.isOt);
+      const quaSacGroup = groups.find((g) => g.isQuaSac);
+      const quatGroup = groups.find((g) => g.isQuat);
+      const taSacGroup = groups.find((g) => g.isTaSac);
+      const toGroup = groups.find((g) => g.isTo);
+      const tuSacGroup = groups.find((g) => g.isTuSac);
+      const uSacGroup = groups.find((g) => g.isUSac);
+      const uaGroup = groups.find((g) => g.isUa);
+      const utGroup = groups.find((g) => g.isUt);
+
+      const tacGroup = groups.find((g) => g.isTac);
+      const acGroup = groups.find((g) => g.isAc);
+      const caGroup = groups.find((g) => g.isCa);
+      const caSacGroup = groups.find((g) => g.isCaSac);
+      const catGroup = groups.find((g) => g.isCat);
+      const quoGroup = groups.find((g) => g.isQuo);
+      const tuaSacGroup = groups.find((g) => g.isTuaSac);
+
+      const hasRoom1Qua = Boolean(room1QuaGroup);
+      const hasRoom3Qua = Boolean(room3QuaGroup);
+      const hasAnyQua = quaGroups.length > 0;
+      const hasTau = Boolean(tauGroup);
+      const hasAu = Boolean(auGroup);
+      const hasTu = Boolean(tuGroup);
+      const hasTua = Boolean(tuaGroup);
+
+      const hasASac = Boolean(aSacGroup);
+      const hasOSac = Boolean(oSacGroup);
+      const hasAt = Boolean(atGroup);
+      const hasOt = Boolean(otGroup);
+      const hasQuaSac = Boolean(quaSacGroup);
+      const hasQuat = Boolean(quatGroup);
+      const hasTaSac = Boolean(taSacGroup);
+      const hasTo = Boolean(toGroup);
+      const hasTuSac = Boolean(tuSacGroup);
+      const hasUSac = Boolean(uSacGroup);
+      const hasUa = Boolean(uaGroup);
+      const hasUt = Boolean(utGroup);
+
+      const hasTac = Boolean(tacGroup);
+      const hasAc = Boolean(acGroup);
+      const hasCa = Boolean(caGroup);
+      const hasCaSac = Boolean(caSacGroup);
+      const hasCat = Boolean(catGroup);
+      const hasQuo = Boolean(quoGroup);
+      const hasTuaSac = Boolean(tuaSacGroup);
+
+      const spawnFloorCandyNear = (refTiles: LetterTile[]) => {
+        if (
+          s.floorCandy ||
+          savedProgressRef.current.achievements?.includes('viên cẹo của ác nhân!')
+        ) {
+          return;
+        }
+        const base = refTiles.filter((t) => !isToneChar(t.char));
+        const src = base.length > 0 ? base : refTiles;
+        const cx = (src[0].x + src[src.length - 1].x + cfg.tileSize) / 2;
+        const cy = src[0].y + cfg.tileSize + 64;
+        const zone = getTileDragZone(src[0].y, cfg);
+        const zb = getZoneBounds(zone, cfg);
+        const clampedX = Math.max(zb.minX + 26, Math.min(zb.maxX - 26, cx));
+        const clampedY =
+          cy > zb.maxY - 24 ? Math.max(zb.minY + 34, src[0].y - 54) : Math.min(zb.maxY - 12, cy);
+        s.floorCandy = { x: clampedX, y: clampedY, popAnim: 0.05, hovered: false };
+        soundFX.playHintPop();
+      };
+
+      if (!isRewindingMotion) {
+        if (hasRoom1Qua) s.hasCreatedRoom1Qua = true;
+        if (hasRoom3Qua) s.hasCreatedRoom3Qua = true;
+        if (groups.some((g) => g.isToSac)) s.hasCreatedToSac = true;
+
+        const prevDiscovered = savedProgressRef.current.discoveredWords ?? [];
+        const prevDiscoveredSet = new Set(prevDiscovered);
+        const newlyDiscovered: string[] = [];
+        for (const g of groups) {
+          if (g.text === 'ác' && s.hasCompletedTac) continue;
+          if (
+            ALL_DISCOVERABLE_WORDS.includes(g.text) &&
+            !prevDiscoveredSet.has(g.text) &&
+            !newlyDiscovered.includes(g.text)
+          ) {
+            newlyDiscovered.push(g.text);
+          }
+        }
+        if (newlyDiscovered.length > 0) {
+          const merged = [...prevDiscovered, ...newlyDiscovered];
+          savedProgressRef.current = {
+            ...savedProgressRef.current,
+            discoveredWords: merged,
+          };
+          onDiscoverWordsRef.current(newlyDiscovered);
+          const achList = savedProgressRef.current.achievements ?? [];
+          const mergedSet = new Set(merged);
+          const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => mergedSet.has(w));
+          const prereqDone = [
+            'toi biet noi tieng viet',
+            'viên cẹo của ác nhân!',
+            'có con cá chiên',
+            TUA_ACHIEVEMENT_ID,
+          ].every((id) => achList.includes(id));
+          if (allWordsDone && prereqDone && !achList.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
+            triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
+          }
+        }
+
+        const currentDictGroups = groups.filter((g) => g.isWord && WORD_DICTIONARY[g.text]);
+        s.lastDictGroupIds = new Set(currentDictGroups.map((g) => g.id));
+
+        if (newlyDiscovered.length > 0 && isActiveRef.current) {
+          for (const w of newlyDiscovered) {
+            if (WORD_DICTIONARY[w]) {
+              showDictionaryToast(w);
+            }
+          }
+        }
+
+        if (nonTaFirstPerson) {
+          if (s.prevNonTaFirstPersonText !== nonTaFirstPerson.text) {
+            s.firstPersonNoticeWord = nonTaFirstPerson.text;
+            s.firstPersonNoticeTimer = 5.5;
+            if (nonTaFirstPerson.isTau) {
+              soundFX.playTauDialogue();
+            } else {
+              soundFX.playHintPop();
+            }
+          }
+          s.prevNonTaFirstPersonText = nonTaFirstPerson.text;
+        } else {
+          s.prevNonTaFirstPersonText = null;
+          s.firstPersonNoticeWord = null;
+          s.firstPersonNoticeTimer = 0;
+        }
+
+        if (
+          s.firstPersonNoticeTimer > 0 &&
+          nonTaFirstPerson &&
+          s.firstPersonNoticeWord === nonTaFirstPerson.text
+        ) {
+          s.firstPersonNoticeTimer = Math.max(0, s.firstPersonNoticeTimer - dt);
+        } else if (!nonTaFirstPerson) {
+          s.firstPersonNoticeTimer = 0;
+          s.firstPersonNoticeWord = null;
+        }
+
+        if ((hasRoom1Qua && !s.hadRoom1Qua) || (hasRoom3Qua && !s.hadRoom3Qua)) {
+          soundFX.playSecretOpen();
+        } else if (hasAnyQua && !s.hadAnyQua) {
+          soundFX.playQuaGlow();
+        }
+
+        // Level 2 "tác" spotlight cutscene & "ác" -> "tác" candy reward
+        if (hasTac && tacGroup && tacGroup.id !== s.lastTacGroupId) {
+          if (!s.hasCompletedTac && !s.tacCutscene) {
+            const base = tacGroup.tiles
+              .filter((t) => !isToneChar(t.char))
+              .sort((a, b) => a.x - b.x);
+            const tone = tacGroup.tiles.find((t) => isToneChar(t.char));
+            if (base.length >= 3 && tone) {
+              const spotX = (base[0].vx + base[base.length - 1].vx + cfg.tileSize) / 2;
+              const spotY = base[0].vy + cfg.tileSize / 2 - 4;
+              s.activePointerId = null;
+              s.drag = null;
+              s.floorSteering = false;
+              s.sandDragging = false;
+              s.velX = 0;
+              s.velY = 0;
+              s.tacCutscene = {
+                step: 0,
+                dimAnim: 0,
+                spotX,
+                spotY,
+                spotRadius: 145,
+                tileIds: tacGroup.tiles.map((t) => t.id),
+                tId: base[0].id,
+                aId: base[1].id,
+                cId: base[2].id,
+                toneId: tone.id,
+                prevRect: null,
+                nextRect: null,
+                hoveredArrow: null,
+                spawnCandyAfter: s.hasSeenAc,
+              };
+              s.acCameraFocus = false;
+              soundFX.playSpotlightSummon();
+            }
+          } else if (s.hasCompletedTac && s.hasSeenAc) {
+            spawnFloorCandyNear(tacGroup.tiles);
+          }
+        }
+
+        if (hasAc && acGroup) {
+          if (s.hasCompletedTac) {
+            s.acCameraFocus = false;
+            // Disallow keeping "ác" formed after "tác" has already been completed
+            s.acTiles = [];
+            const cTile = acGroup.tiles.find((t) => t.char === 'c');
+            const aTile = acGroup.tiles.find((t) => t.char === 'a');
+            const targetPush = cTile ?? acGroup.tiles[acGroup.tiles.length - 1];
+            if (targetPush && s.drag?.tileId !== targetPush.id) {
+              const zone = getTileDragZone(targetPush.y, cfg, targetPush.char);
+              const zb = getZoneBounds(zone, cfg, targetPush.char);
+              const dirX = aTile && targetPush.x < aTile.x ? -1 : 1;
+              const pushX = targetPush.x + dirX * 26;
+              if (pushX >= zb.minX && pushX <= zb.maxX) {
+                targetPush.x = pushX;
+                targetPush.flyVx = dirX * 195;
+                targetPush.flyVy = -45;
+              } else {
+                const altDir = -dirX;
+                targetPush.x = Math.max(zb.minX, Math.min(zb.maxX, targetPush.x + altDir * 26));
+                targetPush.flyVx = altDir * 195;
+                targetPush.flyVy = -55;
+              }
+              targetPush.z = 8;
+              targetPush.targetZ = 0;
+              s.wasAnyTileMoving = true;
+              soundFX.playWordBreak();
+            }
+          } else {
+            s.acTiles = [...acGroup.tiles];
+            s.hasSeenAc = true;
+            if (acGroup.id !== s.lastAcGroupId) {
+              s.acStep = 0;
+              s.acCameraFocus = true;
+              soundFX.playDevilLaugh();
+            }
+          }
+        } else {
+          s.acCameraFocus = false;
+        }
+        if (s.drag || s.tacCutscene) {
+          s.acCameraFocus = false;
+        }
+
+        if (hasCa && caGroup) {
+          s.caTiles = [...caGroup.tiles];
+          if (caGroup.id !== s.lastCaGroupId) {
+            s.caTimer = 3.0;
+            soundFX.playSingingMelody();
+          }
+        }
+
+        if (hasCaSac && caSacGroup) {
+          s.caSacTiles = [...caSacGroup.tiles];
+          if (caSacGroup.id !== s.lastCaSacGroupId) {
+            s.caSacTimer = 3.0;
+            soundFX.playChiliHot();
+          }
+        }
+
+        if (hasCat && catGroup && catGroup.id !== s.lastCatGroupId) {
+          const baseCat = catGroup.tiles
+            .filter((t) => !isToneChar(t.char))
+            .sort((a, b) => a.vx - b.vx);
+          if (baseCat.length > 0) {
+            const minCx = baseCat[0].vx;
+            const maxCx = baseCat[baseCat.length - 1].vx + cfg.tileSize;
+            const topY = baseCat[0].vy - baseCat[0].z + 10;
+            const catZone = getTileDragZone(baseCat[0].y, cfg, baseCat[0].char);
+            const pb = getParticleRoomBounds(catZone, cfg);
+            s.catEmitter = {
+              x: (minCx + maxCx) / 2,
+              y: topY,
+              floorY: pb.floorY,
+              zone: catZone,
+              timer: 0.54,
+              accum: 0,
+            };
+            soundFX.playSandRustle();
+          }
+        }
+
+        if (hasQuo && quoGroup && quoGroup.id !== s.lastQuoGroupId) {
+          s.quoSwipe = {
+            elapsed: 0,
+            duration: 0.68,
+          };
+          soundFX.playWindWhoosh();
+        }
+
+        if (hasTuaSac && tuaSacGroup && tuaSacGroup.id !== s.lastTuaSacGroupId) {
+          const baseTua = tuaSacGroup.tiles
+            .filter((t) => !isToneChar(t.char))
+            .sort((a, b) => a.vx - b.vx);
+          if (baseTua.length > 0) {
+            const minTx = baseTua[0].vx;
+            const maxTx = baseTua[baseTua.length - 1].vx + cfg.tileSize;
+            const topY = baseTua[0].vy - baseTua[0].z + 8;
+            const tuaZone = getTileDragZone(baseTua[0].y, cfg, baseTua[0].char);
+            const pb = getParticleRoomBounds(tuaZone, cfg);
+            s.tuaSacEmitter = {
+              x: (minTx + maxTx) / 2,
+              y: topY,
+              floorY: pb.floorY,
+              zone: tuaZone,
+              timer: 0.65,
+              accum: 0,
+            };
+            soundFX.playWaterSplash(1);
+          }
+        }
+
+        if (hasAu && auGroup) {
+          if (auGroup.id !== s.lastAuGroupId) {
+            s.auRedTimer = 3.2;
+            s.auRedTileIds = new Set(auGroup.tiles.map((t) => t.id));
+            soundFX.playAuEasterEgg();
+          } else if (s.auRedTimer > 0) {
+            s.auRedTileIds = new Set(auGroup.tiles.map((t) => t.id));
+          }
+        }
+        if (hasTu && tuGroup && tuGroup.id !== s.lastTuGroupId) {
+          soundFX.playTuDialogue();
+        }
+
+        if (hasASac && aSacGroup) {
+          if (aSacGroup.id !== s.lastASacGroupId) {
+            const aTile = aSacGroup.tiles.find((t) => !isToneChar(t.char));
+            const toneTile = aSacGroup.tiles.find((t) => isToneChar(t.char));
+            if (aTile && toneTile) {
+              const ang = (Math.random() < 0.5 ? 0 : Math.PI) + (Math.random() - 0.5) * 1.4 + 0.45;
+              const speed = 420;
+              s.aSacPanic = {
+                aId: aTile.id,
+                toneId: toneTile.id,
+                vx: Math.cos(ang) * speed,
+                vy: Math.sin(ang) * speed,
+                timer: 1.75,
+                shoutCooldown: 0.34,
+              };
+            }
+            soundFX.playShout();
+          }
+        }
+        if (hasOSac && oSacGroup) {
+          const oBase = oSacGroup.tiles.find((t) => !isToneChar(t.char)) ?? oSacGroup.tiles[0];
+          s.oSacTileIds = new Set(oSacGroup.tiles.map((t) => t.id));
+          s.oSacTiltPivot = {
+            x: oBase.vx + cfg.tileSize / 2,
+            y: oBase.vy - oBase.z + cfg.tileSize + cfg.tileDepth,
+          };
+          if (oSacGroup.id !== s.lastOSacGroupId) {
+            s.oSacTiltTimer = 1.9;
+            soundFX.playQuestion();
+          }
+        }
+        if (hasAt && atGroup) {
+          s.atCardTiles = [...atGroup.tiles];
+          if (atGroup.id !== s.lastAtGroupId) {
+            s.atCardTimer = 3.0;
+            soundFX.playCardDeal();
+          }
+        }
+        if (hasOt && otGroup) {
+          s.otRedTileIds = new Set(otGroup.tiles.map((t) => t.id));
+          s.otFireTiles = [...otGroup.tiles];
+          if (otGroup.id !== s.lastOtGroupId) {
+            soundFX.playChiliHot();
+          }
+        }
+        if (hasQuaSac && quaSacGroup) {
+          const minX = Math.min(...quaSacGroup.tiles.map((t) => t.vx));
+          const maxX = Math.max(...quaSacGroup.tiles.map((t) => t.vx)) + cfg.tileSize;
+          const minY = Math.min(...quaSacGroup.tiles.map((t) => t.vy));
+          const maxY = Math.max(
+            ...quaSacGroup.tiles.map((t) => t.vy + getTileTopHeight(t.char, cfg))
+          );
+          const qCx = (minX + maxX) / 2;
+          const qCy = (minY + maxY) / 2;
+          s.quaSacTileIds = new Set(quaSacGroup.tiles.map((t) => t.id));
+          s.quaSacPivot = { x: qCx, y: qCy };
+
+          if (quaSacGroup.id !== s.lastQuaSacGroupId) {
+            s.quaSacTimer = 2.0;
+            const quaZone = getTileDragZone(quaSacGroup.tiles[0].y, cfg, quaSacGroup.tiles[0].char);
+            const playerGroupTileIds = new Set(playerGroup ? playerGroup.tiles.map((t) => t.id) : []);
+            for (const other of s.tiles) {
+              if (
+                s.quaSacTileIds.has(other.id) ||
+                playerGroupTileIds.has(other.id) ||
+                other.id === s.drag?.tileId
+              ) {
+                continue;
+              }
+              if (getTileDragZone(other.y, cfg, other.char) !== quaZone) continue;
+
+              const oCx = other.x + cfg.tileSize / 2;
+              const oCy = other.y + getTileTopHeight(other.char, cfg) / 2;
+              const dx = oCx - qCx;
+              const dy = oCy - qCy;
+              const dist = Math.hypot(dx, dy);
+              if (dist < 320) {
+                const nx = dist > 1 ? dx / dist : 1;
+                const ny = dist > 1 ? dy / dist : 0;
+                const pushSpeed = 105 + (1 - dist / 320) * 165;
+                other.flyVx = (other.flyVx ?? 0) + nx * pushSpeed;
+                other.flyVy = (other.flyVy ?? 0) + ny * pushSpeed;
+                other.z = Math.max(other.z, 5);
+              }
+            }
+            soundFX.playPopBig();
+          }
+        }
+        if (hasTaSac && taSacGroup && taSacGroup.id !== s.lastTaSacGroupId) {
+          soundFX.playTaSacCalc();
+        }
+        if (hasTo && toGroup) {
+          const base = toGroup.tiles.filter((t) => t.char !== '´');
+          s.toWebOrigin = {
+            x: (base[0].vx + base[base.length - 1].vx + cfg.tileSize) / 2,
+            y: base[0].vy + cfg.tileSize / 2,
+          };
+          s.toWebBounds = getZoneBounds(getTileDragZone(base[0].y, cfg), cfg);
+          if (toGroup.id !== s.lastToGroupId) {
+            soundFX.playWebShoot();
+          }
+        }
+        if (hasTuSac && tuSacGroup) {
+          const base = tuSacGroup.tiles.filter((t) => t.char !== '´');
+          s.tuCardsOrigin = {
+            x: (base[0].vx + base[base.length - 1].vx + cfg.tileSize) / 2,
+            y: base[0].vy + cfg.tileSize / 2,
+          };
+          s.tuCardsBounds = getZoneBounds(getTileDragZone(base[0].y, cfg), cfg);
+          if (tuSacGroup.id !== s.lastTuSacGroupId) {
+            s.tuCardsList = generateRandomTuCards(18);
+            soundFX.playCardDeal();
+          }
+        }
+        if (hasUSac && uSacGroup) {
+          s.uSacTileIds = new Set(uSacGroup.tiles.map((t) => t.id));
+          const uT = uSacGroup.tiles.find((t) => t.char === 'u');
+          const toneT = uSacGroup.tiles.find((t) => isToneChar(t.char));
+          s.uSacPair = uT && toneT ? { uId: uT.id, toneId: toneT.id } : null;
+          if (uSacGroup.id !== s.lastUSacGroupId) {
+            soundFX.playPopBig();
+          }
+        }
+        if (hasUa && uaGroup) {
+          s.uaYellowTileIds = new Set(uaGroup.tiles.map((t) => t.id));
+          if (uaGroup.id !== s.lastUaGroupId) {
+            soundFX.playWilt();
+          }
+        }
+        if (hasUt && utGroup) {
+          const minX = Math.min(...utGroup.tiles.map((t) => t.vx));
+          const maxX = Math.max(...utGroup.tiles.map((t) => t.vx)) + cfg.tileSize;
+          const minY = Math.min(...utGroup.tiles.map((t) => t.vy));
+          const maxY = Math.max(
+            ...utGroup.tiles.map((t) => t.vy + getTileTopHeight(t.char, cfg))
+          );
+          s.utScaleTileIds = new Set(utGroup.tiles.map((t) => t.id));
+          s.utScalePivot = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+          if (utGroup.id !== s.lastUtGroupId) {
+            s.utScaleTimer = 2.4;
+            soundFX.playShrink();
+          }
+        }
+
+        if (hasQuat && quatGroup) {
+          const base = quatGroup.tiles.filter((t) => t.char !== '´');
+          s.quatAnchor = {
+            x: (base[0].vx + base[base.length - 1].vx + cfg.tileSize) / 2,
+            y: Math.min(...quatGroup.tiles.map((t) => t.vy - t.z)),
+          };
+          if (quatGroup.id !== s.lastQuatGroupId) {
+            s.quatSpawnTimer = 0.01;
+          }
+          s.quatSpawnTimer -= dt;
+          if (s.quatSpawnTimer <= 0) {
+            s.quatSpawnTimer = 0.16;
+            if (s.quatQueue.length === 0) s.quatQueue = shuffledQuatQueue();
+            const line = s.quatQueue.pop() ?? QUAT_SHOUT_LINES[0];
+            s.quatBubbles.push({
+              id: s.quatNextId++,
+              text: line,
+              offsetX: (Math.random() - 0.5) * 380,
+              offsetY: -44 - Math.random() * 195,
+              tilt: (Math.random() - 0.5) * 0.16,
+              age: 0,
+              duration: 2.8,
+              seed: 200 + s.quatNextId * 19,
+            });
+            if (s.quatBubbles.length > 16) {
+              s.quatBubbles.shift();
+            }
+            soundFX.playShout(0.014);
+          }
+        }
+
+        if (hasTua && tuaGroup && tuaGroup.id !== s.lastTuaGroupId && !s.rewind) {
+          s.history.push(
+            makeHistoryFrame(
+              s.tiles,
+              s.currentRoom,
+              s.cameraY,
+              s.elapsedGameTime,
+              s.lockedDoor1,
+              s.lockedDoor2,
+              s.lockedDoor3,
+              s.hasCreatedRoom1Qua,
+              s.hasCreatedRoom3Qua,
+              s.hasCreatedToSac,
+              s.hasCompletedTac,
+              s.hasSeenAc
+            )
+          );
+          const fromTime = s.elapsedGameTime;
+          const oldestTime = s.history[0]?.time ?? 0;
+          const toTime = Math.max(oldestTime, fromTime - 5.0);
+          s.drag = null;
+          s.floorSteering = false;
+          s.velX = 0;
+          s.velY = 0;
+          s.rewind = {
+            elapsed: 0,
+            slowMoDur: 0.65,
+            rewindDur: 0.95,
+            fromTime,
+            toTime,
+            frames: [...s.history],
+          };
+          soundFX.playRewind();
+        }
+
+        s.hadRoom1Qua = hasRoom1Qua;
+        s.hadRoom3Qua = hasRoom3Qua;
+        s.hadAnyQua = hasAnyQua;
+        s.lastTauGroupId = tauGroup?.id ?? null;
+        s.lastAuGroupId = auGroup?.id ?? null;
+        s.lastTuGroupId = tuGroup?.id ?? null;
+        s.lastTuaGroupId = tuaGroup?.id ?? null;
+        s.lastASacGroupId = aSacGroup?.id ?? null;
+        s.lastOSacGroupId = oSacGroup?.id ?? null;
+        s.lastAtGroupId = atGroup?.id ?? null;
+        s.lastOtGroupId = otGroup?.id ?? null;
+        s.lastQuaSacGroupId = quaSacGroup?.id ?? null;
+        s.lastQuatGroupId = quatGroup?.id ?? null;
+        s.lastTaSacGroupId = taSacGroup?.id ?? null;
+        s.lastToGroupId = toGroup?.id ?? null;
+        s.lastTuSacGroupId = tuSacGroup?.id ?? null;
+        s.lastUSacGroupId = uSacGroup?.id ?? null;
+        s.lastUaGroupId = uaGroup?.id ?? null;
+        s.lastUtGroupId = utGroup?.id ?? null;
+        s.lastTacGroupId = tacGroup?.id ?? null;
+        s.lastAcGroupId = acGroup?.id ?? null;
+        s.lastCaGroupId = caGroup?.id ?? null;
+        s.lastCaSacGroupId = caSacGroup?.id ?? null;
+        s.lastCatGroupId = catGroup?.id ?? null;
+        s.lastQuoGroupId = quoGroup?.id ?? null;
+        s.lastTuaSacGroupId = tuaSacGroup?.id ?? null;
+      }
+
+      if (!playerGroup) {
+        s.floorSteering = false;
+      }
+
+      // Advance active shouting bubbles
+      for (let i = s.quatBubbles.length - 1; i >= 0; i--) {
+        s.quatBubbles[i].age += dt * (hasQuat ? 1 : 2.6);
+        if (s.quatBubbles[i].age >= s.quatBubbles[i].duration) {
+          s.quatBubbles.splice(i, 1);
+        }
+      }
+
+      // Track Room 1 3-second hint on "a" when "qua" is formed but "t" and "a" aren't joined into "ta"
+      const room1QuaIds = new Set(room1QuaGroup ? room1QuaGroup.tiles.map((t) => t.id) : []);
+      const looseRoom1A =
+        s.currentRoom === 1 && hasRoom1Qua && !playerGroup
+          ? s.tiles.find(
+              (t) =>
+                t.char === 'a' &&
+                getTileDragZone(t.y, cfg, t.char) === 'room1' &&
+                !room1QuaIds.has(t.id)
+            ) ?? null
+          : null;
+      if (isActiveRef.current && outcomeRef.current === 'PLAYING' && !isRewindingMotion) {
+        if (looseRoom1A) {
+          s.room1NoPlayerTimer += dt;
+          if (s.room1NoPlayerTimer >= 3 && !s.hadRoom1NoPlayerHint) {
+            s.hadRoom1NoPlayerHint = true;
+            soundFX.playHintPop();
+          }
+        } else {
+          s.room1NoPlayerTimer = 0;
+          s.hadRoom1NoPlayerHint = false;
+        }
+      }
+      const showRoom1NoPlayerHint = Boolean(
+        looseRoom1A && s.room1NoPlayerTimer >= 3 && s.drag?.tileId !== looseRoom1A.id
+      );
+      s.room1NoPlayerHintAnim +=
+        ((showRoom1NoPlayerHint ? 1 : 0) - s.room1NoPlayerHintAnim) * (1 - Math.exp(-10 * dt));
+
+      if (s.taSplitHintTimer > 0) {
+        if (playerGroup || s.tacCutscene || s.currentRoom >= 3) {
+          s.taSplitHintTimer = 0;
+        } else if (isActiveRef.current && outcomeRef.current === 'PLAYING' && !isRewindingMotion) {
+          s.taSplitHintTimer = Math.max(0, s.taSplitHintTimer - dt);
+        }
+      }
+      const showTaSplitHint = Boolean(
+        s.taSplitHintTimer > 0 && !playerGroup && !s.tacCutscene && s.currentRoom <= 2
+      );
+      s.taSplitHintAnim +=
+        ((showTaSplitHint ? 1 : 0) - s.taSplitHintAnim) * (1 - Math.exp(-10 * dt));
+
+      // Track Room 3 (old Room 2) 30-second stuck hint prompt
+      const q3Eligible =
+        s.currentRoom === 3 &&
+        !hasRoom3Qua &&
+        !s.hasCreatedToSac &&
+        !s.hasCreatedRoom3Qua;
+      if (isActiveRef.current && outcomeRef.current === 'PLAYING' && !isRewindingMotion) {
+        if (q3Eligible) {
+          s.room3StuckTimer += dt;
+          if (s.q3HintPhase === 'idle' && s.room3StuckTimer >= 30) {
+            s.q3HintPhase = 'asking';
+            s.hadQ3Hint = true;
+            soundFX.playQuestion();
+          }
+        } else {
+          s.room3StuckTimer = 0;
+          s.hadQ3Hint = false;
+          s.q3HintPhase = 'idle';
+          s.q3YesRect = null;
+          s.q3NoRect = null;
+          s.hoveredQ3Choice = null;
+        }
+      }
+
+      // Keep doorways from slamming shut onto straddling tiles; locked old doors stay closed
+      const anyInDoorway1 = s.tiles.some(
+        (t) =>
+          !isToneChar(t.char) &&
+          t.x + cfg.tileSize > cfg.passageLeft &&
+          t.x < cfg.passageRight &&
+          t.y + getTileTotalHeight(t.char, cfg) > cfg.room1Bottom + 2 &&
+          t.y < cfg.room1Bottom + 14
+      );
+      const anyInDoorway2 = s.tiles.some(
+        (t) =>
+          !isToneChar(t.char) &&
+          t.x + cfg.tileSize > cfg.passageLeft &&
+          t.x < cfg.passageRight &&
+          t.y + getTileTotalHeight(t.char, cfg) > cfg.room2Bottom + 2 &&
+          t.y < cfg.room2Bottom + 14
+      );
+      const anyInDoorway3 = s.tiles.some(
+        (t) =>
+          !isToneChar(t.char) &&
+          t.x + cfg.tileSize > cfg.passageLeft &&
+          t.x < cfg.passageRight &&
+          t.y + getTileTotalHeight(t.char, cfg) > cfg.room3Bottom + 2 &&
+          t.y < cfg.room3Bottom + 14
+      );
+      const door1TargetOpen = !s.lockedDoor1 && (hasRoom1Qua || anyInDoorway1);
+      const door2TargetOpen = !s.lockedDoor2 && (s.hasCompletedTac || anyInDoorway2);
+      const door3TargetOpen = !s.lockedDoor3 && (hasRoom3Qua || anyInDoorway3);
+      if (!isRewindingMotion) {
+        if (door1TargetOpen !== s.hadDoor1Open) {
+          soundFX.playDoorSlide(door1TargetOpen);
+          s.hadDoor1Open = door1TargetOpen;
+        }
+        if (door2TargetOpen !== s.hadDoor2Open) {
+          soundFX.playDoorSlide(door2TargetOpen);
+          s.hadDoor2Open = door2TargetOpen;
+        }
+        if (door3TargetOpen !== s.hadDoor3Open) {
+          soundFX.playDoorSlide(door3TargetOpen);
+          s.hadDoor3Open = door3TargetOpen;
+        }
+      }
+
+      const animLerp = 1 - Math.exp(-10 * dt);
+      s.passageAnim += ((door1TargetOpen ? 1 : 0) - s.passageAnim) * (1 - Math.exp(-7 * dt));
+      s.passage2Anim += ((door2TargetOpen ? 1 : 0) - s.passage2Anim) * (1 - Math.exp(-7 * dt));
+      s.passage3Anim += ((door3TargetOpen ? 1 : 0) - s.passage3Anim) * (1 - Math.exp(-7 * dt));
+
+      if (s.tacCutscene) {
+        s.tacCutscene.dimAnim = Math.min(1, s.tacCutscene.dimAnim + dt * 4.5);
+      }
+      s.acAnim += ((hasAc ? 1 : 0) - s.acAnim) * animLerp;
+      if (s.acAnim < 0.01 && !hasAc) {
+        s.acTiles = [];
+        s.acPrevRect = null;
+        s.acNextRect = null;
+        s.hoveredAcArrow = null;
+      }
+      if (!isRewindingMotion) {
+        s.caTimer = hasCa ? 1 : 0;
+        s.caSacTimer = hasCaSac ? Math.max(0, s.caSacTimer - dt) : 0;
+      }
+
+      const showCaImg = hasCa;
+      s.caAnim += ((showCaImg ? 1 : 0) - s.caAnim) * (1 - Math.exp(-11 * dt));
+      if (s.caAnim < 0.01 && !showCaImg) s.caTiles = [];
+
+      const showCaSacImg = hasCaSac && s.caSacTimer > 0;
+      s.caSacAnim += ((showCaSacImg ? 1 : 0) - s.caSacAnim) * (1 - Math.exp(-11 * dt));
+      if (s.caSacAnim < 0.01 && !showCaSacImg) {
+        s.caSacTiles = [];
+        s.caSacFishHovered = false;
+      }
+
+      if (s.catGrains.length === 0 && s.tuaSacDrops.length === 0) {
+        s.sandDragging = false;
+      }
+
+      if (s.floorCandy && s.floorCandy.popAnim < 1) {
+        s.floorCandy.popAnim = Math.min(1, s.floorCandy.popAnim + dt * 6);
+      }
+
+      // Erupt & simulate real gravity-driven sand grains with pile stacking & avalanche repose
+      if (!isRewindingMotion && s.catEmitter) {
+        const MAX_SAND_GRAINS = 2400;
+        s.catEmitter.timer -= dt;
+        s.catEmitter.accum += dt * 560;
+        while (s.catEmitter.accum >= 1) {
+          s.catEmitter.accum -= 1;
+          const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.15;
+          const speed = 190 + Math.random() * 245;
+          const toneRoll = Math.random();
+          const grain: SandGrain = {
+            x: s.catEmitter.x + (Math.random() - 0.5) * 30,
+            y: s.catEmitter.y + (Math.random() - 0.5) * 10,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            floorY: s.catEmitter.floorY + (Math.random() - 0.5) * 4,
+            size: 1.45 + Math.random() * 1.45,
+            settled: false,
+            tone: toneRoll < 0.32 ? 0 : toneRoll < 0.68 ? 1 : 2,
+            zone: s.catEmitter.zone,
+          };
+          if (s.catGrains.length < MAX_SAND_GRAINS) {
+            s.catGrains.push(grain);
+          } else {
+            s.catGrains[s.catWriteIdx % MAX_SAND_GRAINS] = grain;
+            s.catWriteIdx++;
+          }
+        }
+        s.sandActive = true;
+        s.sandSorted = false;
+        if (s.catEmitter.timer <= 0) {
+          s.catEmitter = null;
+        }
+      }
+
+      if (!isRewindingMotion && s.catGrains.length > 0 && (s.catEmitter !== null || s.sandActive)) {
+        const BIN_W = 4;
+        const GRAIN_STACK_H = 2.15;
+        const COL_OFFSET = 4096;
+        const ZONE_SHIFT = 14;
+        const COL_MASK = (1 << ZONE_SHIFT) - 1;
+        sandBinCounts.clear();
+        sandBinTopGrain.clear();
+
+        const zoneBoundsCache = SAND_ZONE_LIST.map((z) => getParticleRoomBounds(z, cfg));
+
+        for (let i = 0; i < s.catGrains.length; i++) {
+          const g = s.catGrains[i];
+          if (!g.settled) continue;
+          const zIdx = SAND_ZONE_INDEX[g.zone];
+          const col = Math.round(g.x / BIN_W);
+          const key = (zIdx << ZONE_SHIFT) | (col + COL_OFFSET);
+          sandBinCounts.set(key, (sandBinCounts.get(key) ?? 0) + 1);
+          const prevTop = sandBinTopGrain.get(key);
+          if (!prevTop || g.y < prevTop.y) {
+            sandBinTopGrain.set(key, g);
+          }
+        }
+
+        let avalancheChecks = 0;
+        let anySandUnsettled = s.catEmitter !== null;
+        for (const [key, cnt] of sandBinCounts) {
+          if (avalancheChecks > 90) break;
+          const zIdx = key >> ZONE_SHIFT;
+          const col = (key & COL_MASK) - COL_OFFSET;
+          const baseKey = zIdx << ZONE_SHIFT;
+          const leftCnt = sandBinCounts.get(baseKey | (col - 1 + COL_OFFSET)) ?? 0;
+          const rightCnt = sandBinCounts.get(baseKey | (col + 1 + COL_OFFSET)) ?? 0;
+          const zb = zoneBoundsCache[zIdx];
+          const minCol = Math.ceil((zb.minX + 2) / BIN_W);
+          const maxCol = Math.floor((zb.maxX - 2) / BIN_W);
+          let slideDir = 0;
+          if (col > minCol && cnt - leftCnt >= 2 && (col >= maxCol || leftCnt <= rightCnt)) {
+            slideDir = -1;
+          } else if (col < maxCol && cnt - rightCnt >= 2) {
+            slideDir = 1;
+          }
+          if (slideDir !== 0) {
+            const topG = sandBinTopGrain.get(key);
+            if (topG) {
+              topG.settled = false;
+              topG.vx = slideDir * (38 + Math.random() * 34);
+              topG.vy = -12;
+              sandBinCounts.set(key, cnt - 1);
+              avalancheChecks++;
+              anySandUnsettled = true;
+            }
+          }
+        }
+
+        const vxDrag = Math.exp(-0.85 * dt);
+        for (let i = 0; i < s.catGrains.length; i++) {
+          const g = s.catGrains[i];
+          const zIdx = SAND_ZONE_INDEX[g.zone];
+          const baseKey = zIdx << ZONE_SHIFT;
+
+          if (g.settled) {
+            const col = Math.round(g.x / BIN_W);
+            const cnt = sandBinCounts.get(baseKey | (col + COL_OFFSET)) ?? 1;
+            const targetY = g.floorY - Math.max(0, cnt - 1) * GRAIN_STACK_H;
+            if (g.y < targetY - 3) {
+              g.settled = false;
+              anySandUnsettled = true;
+            }
+            continue;
+          }
+
+          anySandUnsettled = true;
+          g.vy += 940 * dt;
+          g.vx *= vxDrag;
+          g.x += g.vx * dt;
+          g.y += g.vy * dt;
+
+          const zb = zoneBoundsCache[zIdx];
+          const minGx = zb.minX + 1;
+          const maxGx = zb.maxX - 1;
+          const minGy = zb.minY + 2;
+          if (g.x < minGx) {
+            g.x = minGx;
+            g.vx = Math.abs(g.vx) * 0.45;
+          } else if (g.x > maxGx) {
+            g.x = maxGx;
+            g.vx = -Math.abs(g.vx) * 0.45;
+          }
+          if (g.y < minGy) {
+            g.y = minGy;
+            g.vy = Math.abs(g.vy) * 0.25;
+          }
+
+          const col = Math.round(g.x / BIN_W);
+          const key = baseKey | (col + COL_OFFSET);
+          const cnt = sandBinCounts.get(key) ?? 0;
+          const surfaceY = g.floorY - cnt * GRAIN_STACK_H;
+          if (g.y >= surfaceY) {
+            const leftCnt = sandBinCounts.get(baseKey | (col - 1 + COL_OFFSET)) ?? 0;
+            const rightCnt = sandBinCounts.get(baseKey | (col + 1 + COL_OFFSET)) ?? 0;
+            const minCol = Math.ceil((minGx + 2) / BIN_W);
+            const maxCol = Math.floor((maxGx - 2) / BIN_W);
+
+            if (
+              col > minCol &&
+              cnt - leftCnt >= 1 &&
+              (col >= maxCol || leftCnt <= rightCnt) &&
+              Math.random() < 0.72
+            ) {
+              g.y = surfaceY - 0.5;
+              g.vx = -42 - Math.random() * 44;
+              g.vy = -Math.min(48, Math.abs(g.vy) * 0.16);
+            } else if (col < maxCol && cnt - rightCnt >= 1 && Math.random() < 0.72) {
+              g.y = surfaceY - 0.5;
+              g.vx = 42 + Math.random() * 44;
+              g.vy = -Math.min(48, Math.abs(g.vy) * 0.16);
+            } else if (g.vy > 95) {
+              g.y = surfaceY;
+              g.vy = -g.vy * 0.18;
+              g.vx *= 0.55;
+            } else {
+              g.y = surfaceY;
+              g.vx = 0;
+              g.vy = 0;
+              g.settled = true;
+              sandBinCounts.set(key, cnt + 1);
+            }
+          }
+        }
+
+        s.sandActive = anySandUnsettled;
+        s.catGrains.sort((a, b) => a.y - b.y);
+        s.sandSorted = true;
+      }
+
+      // Erupt & simulate real gravity-driven water with splash rebounds & hydrostatic leveling
+      if (!isRewindingMotion && s.tuaSacEmitter) {
+        const MAX_WATER_DROPS = 2200;
+        s.tuaSacEmitter.timer -= dt;
+        s.tuaSacEmitter.accum += dt * 660;
+        while (s.tuaSacEmitter.accum >= 1) {
+          s.tuaSacEmitter.accum -= 1;
+          const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 2.25;
+          const speed = 240 + Math.random() * 380;
+          const toneRoll = Math.random();
+          const drop: SandGrain = {
+            x: s.tuaSacEmitter.x + (Math.random() - 0.5) * 32,
+            y: s.tuaSacEmitter.y + (Math.random() - 0.5) * 10,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - 75,
+            floorY: s.tuaSacEmitter.floorY,
+            size: 1.8 + Math.random() * 2.1,
+            settled: false,
+            tone: toneRoll < 0.34 ? 0 : toneRoll < 0.72 ? 1 : 2,
+            zone: s.tuaSacEmitter.zone,
+          };
+          if (s.tuaSacDrops.length < MAX_WATER_DROPS) {
+            s.tuaSacDrops.push(drop);
+          } else {
+            s.tuaSacDrops[s.waterWriteIdx % MAX_WATER_DROPS] = drop;
+            s.waterWriteIdx++;
+          }
+        }
+        s.waterActive = true;
+        s.waterSorted = false;
+        if (s.tuaSacEmitter.timer <= 0) {
+          s.tuaSacEmitter = null;
+        }
+      }
+
+      if (!isRewindingMotion && s.tuaSacDrops.length > 0 && (s.tuaSacEmitter !== null || s.waterActive)) {
+        const BIN_W = 10;
+        const DROP_STACK_H = 1.65;
+        const COL_OFFSET = 4096;
+        const ZONE_SHIFT = 14;
+        const COL_MASK = (1 << ZONE_SHIFT) - 1;
+        sandBinCounts.clear();
+        sandBinTopGrain.clear();
+
+        const zoneBoundsCache = SAND_ZONE_LIST.map((z) => getParticleRoomBounds(z, cfg));
+
+        for (let i = 0; i < s.tuaSacDrops.length; i++) {
+          const d = s.tuaSacDrops[i];
+          if (!d.settled) continue;
+          const zIdx = SAND_ZONE_INDEX[d.zone];
+          const col = Math.round(d.x / BIN_W);
+          const key = (zIdx << ZONE_SHIFT) | (col + COL_OFFSET);
+          sandBinCounts.set(key, (sandBinCounts.get(key) ?? 0) + 1);
+          const prevTop = sandBinTopGrain.get(key);
+          if (!prevTop || d.y < prevTop.y) {
+            sandBinTopGrain.set(key, d);
+          }
+        }
+
+        // Hydrostatic leveling: water cannot hold a slope and continuously flows downhill toward lower bins
+        let waterFlowCount = 0;
+        let anyWaterUnsettled = s.tuaSacEmitter !== null;
+        for (const [key, cnt] of sandBinCounts) {
+          if (waterFlowCount > 320) break;
+          const zIdx = key >> ZONE_SHIFT;
+          const col = (key & COL_MASK) - COL_OFFSET;
+          const baseKey = zIdx << ZONE_SHIFT;
+          const zb = zoneBoundsCache[zIdx];
+          const minCol = Math.ceil((zb.minX + 2) / BIN_W);
+          const maxCol = Math.floor((zb.maxX - 2) / BIN_W);
+
+          const left1 = sandBinCounts.get(baseKey | (col - 1 + COL_OFFSET)) ?? 0;
+          const right1 = sandBinCounts.get(baseKey | (col + 1 + COL_OFFSET)) ?? 0;
+          const left2 = sandBinCounts.get(baseKey | (col - 2 + COL_OFFSET)) ?? left1;
+          const right2 = sandBinCounts.get(baseKey | (col + 2 + COL_OFFSET)) ?? right1;
+
+          const minLeft = col - 2 >= minCol ? Math.min(left1, left2) : col > minCol ? left1 : cnt;
+          const minRight = col + 2 <= maxCol ? Math.min(right1, right2) : col < maxCol ? right1 : cnt;
+          const diffL = cnt - minLeft;
+          const diffR = cnt - minRight;
+
+          let slideDir = 0;
+          let diff = 0;
+          if (diffL >= 1 && (diffL > diffR || (diffL === diffR && Math.random() < 0.5)) && col > minCol) {
+            slideDir = -1;
+            diff = diffL;
+          } else if (diffR >= 1 && col < maxCol) {
+            slideDir = 1;
+            diff = diffR;
+          }
+
+          if (slideDir !== 0) {
+            const topD = sandBinTopGrain.get(key);
+            if (topD) {
+              topD.settled = false;
+              topD.vx = slideDir * (145 + Math.min(200, diff * 28) + Math.random() * 55);
+              topD.vy = -18 - Math.min(45, diff * 6);
+              sandBinCounts.set(key, cnt - 1);
+              waterFlowCount++;
+              anyWaterUnsettled = true;
+            }
+          }
+        }
+
+        const wAirDrag = Math.exp(-0.22 * dt);
+        for (let i = 0; i < s.tuaSacDrops.length; i++) {
+          const d = s.tuaSacDrops[i];
+          const zIdx = SAND_ZONE_INDEX[d.zone];
+          const baseKey = zIdx << ZONE_SHIFT;
+
+          if (d.settled) {
+            const col = Math.round(d.x / BIN_W);
+            const cnt = sandBinCounts.get(baseKey | (col + COL_OFFSET)) ?? 1;
+            const targetY = d.floorY - Math.max(0, cnt - 1) * DROP_STACK_H;
+            if (d.y < targetY - 2) {
+              d.settled = false;
+              anyWaterUnsettled = true;
+            }
+            continue;
+          }
+
+          anyWaterUnsettled = true;
+          // Strong real gravity
+          d.vy += 1180 * dt;
+          d.vx *= wAirDrag;
+          d.x += d.vx * dt;
+          d.y += d.vy * dt;
+
+          const zb = zoneBoundsCache[zIdx];
+          const minDx = zb.minX + 1;
+          const maxDx = zb.maxX - 1;
+          const minDy = zb.minY + 2;
+          if (d.x < minDx) {
+            d.x = minDx;
+            d.vx = Math.abs(d.vx) * 0.34;
+            if (Math.abs(d.vx) > 65) d.vy -= 28;
+          } else if (d.x > maxDx) {
+            d.x = maxDx;
+            d.vx = -Math.abs(d.vx) * 0.34;
+            if (Math.abs(d.vx) > 65) d.vy -= 28;
+          }
+          if (d.y < minDy) {
+            d.y = minDy;
+            d.vy = Math.abs(d.vy) * 0.25;
+          }
+
+          const col = Math.round(d.x / BIN_W);
+          const key = baseKey | (col + COL_OFFSET);
+          const cnt = sandBinCounts.get(key) ?? 0;
+          const surfaceY = d.floorY - cnt * DROP_STACK_H;
+          if (d.y >= surfaceY) {
+            const leftCnt = sandBinCounts.get(baseKey | (col - 1 + COL_OFFSET)) ?? 0;
+            const rightCnt = sandBinCounts.get(baseKey | (col + 1 + COL_OFFSET)) ?? 0;
+            const minCol = Math.ceil((minDx + 1) / BIN_W);
+            const maxCol = Math.floor((maxDx - 1) / BIN_W);
+
+            if (d.vy > 140) {
+              // Realistic water splash rebound & sideways spray on impact
+              const impact = d.vy;
+              d.y = surfaceY - 0.5;
+              d.vy = -impact * (0.28 + Math.random() * 0.16);
+              d.vx = d.vx * 0.6 + (Math.random() - 0.5) * Math.min(280, impact * 0.65);
+            } else if (col > minCol && cnt > leftCnt && (col >= maxCol || leftCnt <= rightCnt)) {
+              d.y = surfaceY - 0.3;
+              d.vx = -125 - Math.min(180, (cnt - leftCnt) * 26) - Math.random() * 45;
+              d.vy = -Math.min(35, Math.abs(d.vy) * 0.16);
+            } else if (col < maxCol && cnt > rightCnt) {
+              d.y = surfaceY - 0.3;
+              d.vx = 125 + Math.min(180, (cnt - rightCnt) * 26) + Math.random() * 45;
+              d.vy = -Math.min(35, Math.abs(d.vy) * 0.16);
+            } else if (Math.abs(d.vx) > 55) {
+              // Gliding liquid spread across flat pool surface with subtle drag
+              d.y = surfaceY;
+              d.vy = 0;
+              d.vx *= Math.exp(-3.4 * dt);
+            } else {
+              d.y = surfaceY;
+              d.vx = 0;
+              d.vy = 0;
+              d.settled = true;
+              sandBinCounts.set(key, cnt + 1);
+            }
+          }
+        }
+
+        s.waterActive = anyWaterUnsettled;
+        s.tuaSacDrops.sort((a, b) => a.y - b.y);
+        s.waterSorted = true;
+      }
+
+      // Advance "quơ" sudden clockwise black silhouette sweep & give room sand/water a light wind gust
+      if (!isRewindingMotion && s.quoSwipe) {
+        s.quoSwipe.elapsed += dt;
+        const prog = s.quoSwipe.elapsed / s.quoSwipe.duration;
+        if (prog > 0.25 && prog < 0.8) {
+          const gustForce = (220 + Math.random() * 140) * dt;
+          let nudgedSand = false;
+          for (let i = 0; i < s.catGrains.length; i++) {
+            const g = s.catGrains[i];
+            if (g.y > s.cameraY && g.y < s.cameraY + VIEW_H && Math.random() < 0.1) {
+              g.settled = false;
+              g.vx += gustForce;
+              g.vy -= 55 * dt;
+              nudgedSand = true;
+            }
+          }
+          if (nudgedSand) {
+            s.sandActive = true;
+            s.sandSorted = false;
+          }
+          let nudgedWater = false;
+          for (let i = 0; i < s.tuaSacDrops.length; i++) {
+            const d = s.tuaSacDrops[i];
+            if (d.y > s.cameraY && d.y < s.cameraY + VIEW_H && Math.random() < 0.14) {
+              d.settled = false;
+              d.vx += gustForce * 1.35;
+              d.vy -= 85 * dt;
+              nudgedWater = true;
+            }
+          }
+          if (nudgedWater) {
+            s.waterActive = true;
+            s.waterSorted = false;
+          }
+        }
+        if (s.quoSwipe.elapsed >= s.quoSwipe.duration) {
+          s.quoSwipe = null;
+        }
+      }
+
+      s.quaAnim += ((hasAnyQua ? 1 : 0) - s.quaAnim) * animLerp;
+      const showingFirstPersonNotice = Boolean(
+        nonTaFirstPerson &&
+          s.firstPersonNoticeTimer > 0 &&
+          s.firstPersonNoticeWord === nonTaFirstPerson.text
+      );
+      s.firstPersonNoticeAnim += ((showingFirstPersonNotice ? 1 : 0) - s.firstPersonNoticeAnim) * animLerp;
+      const showTauDialogue =
+        hasTau && !(showingFirstPersonNotice && s.firstPersonNoticeWord === 'tau');
+      s.tauAnim += ((showTauDialogue ? 1 : 0) - s.tauAnim) * animLerp;
+      s.auAnim += ((hasAu ? 1 : 0) - s.auAnim) * animLerp;
+      s.tuAnim += ((hasTu ? 1 : 0) - s.tuAnim) * animLerp;
+      s.aSacAnim += ((hasASac ? 1 : 0) - s.aSacAnim) * animLerp;
+      s.oSacAnim += ((hasOSac ? 1 : 0) - s.oSacAnim) * animLerp;
+      if (s.oSacTiltTimer > 0) {
+        s.oSacTiltTimer = Math.max(0, s.oSacTiltTimer - (hasOSac ? dt : dt * 4.5));
+      }
+      const targetOSacTilt = hasOSac && s.oSacTiltTimer > 0.35 ? 1 : 0;
+      s.oSacTiltAnim += (targetOSacTilt - s.oSacTiltAnim) * (1 - Math.exp(-10 * dt));
+      if (s.oSacTiltAnim < 0.005 && !hasOSac) {
+        s.oSacTiltAnim = 0;
+        s.oSacTileIds.clear();
+        s.oSacTiltPivot = null;
+      }
+      s.taSacAnim += ((hasTaSac ? 1 : 0) - s.taSacAnim) * animLerp;
+      s.otAnim += ((hasOt ? 1 : 0) - s.otAnim) * animLerp;
+      s.otRedAnim += ((hasOt ? 1 : 0) - s.otRedAnim) * (1 - Math.exp(-8 * dt));
+      if (s.otRedAnim < 0.01 && !hasOt) {
+        s.otRedTileIds.clear();
+        s.otFireTiles = [];
+      }
+
+      // Advance & spawn realistic turbulent fire, smoke, and spark particles for "ớt"
+      if (hasOt && s.otFireTiles.length > 0 && !isRewindingMotion) {
+        s.fireCrackleTimer -= dt;
+        if (s.fireCrackleTimer <= 0) {
+          s.fireCrackleTimer = 0.22 + Math.random() * 0.35;
+          soundFX.playFireCrackle();
+        }
+        const baseFireTiles = s.otFireTiles.filter((t) => !isToneChar(t.char));
+        const refF = baseFireTiles.length > 0 ? baseFireTiles : s.otFireTiles;
+        const fMinX = Math.min(...refF.map((t) => t.vx)) - 6;
+        const fMaxX = Math.max(...refF.map((t) => t.vx)) + cfg.tileSize + 6;
+        const fTopY = Math.min(...refF.map((t) => t.vy - t.z));
+        const fBotY = Math.max(...refF.map((t) => t.vy - t.z + cfg.tileSize));
+        const fW = Math.max(40, fMaxX - fMinX);
+
+        s.otFireSpawnAccum += dt * 110;
+        while (s.otFireSpawnAccum >= 1) {
+          s.otFireSpawnAccum -= 1;
+          if (s.otFireParticles.length >= 130) break;
+
+          const spawnX = fMinX + Math.random() * fW;
+          const centerBias = 1 - Math.abs((spawnX - (fMinX + fW / 2)) / (fW / 2));
+          const spawnY = fBotY - 12 - Math.random() * (fBotY - fTopY) * 0.55;
+          const roll = Math.random();
+
+          if (roll < 0.68) {
+            s.otFireParticles.push({
+              kind: 'flame',
+              x: spawnX,
+              y: spawnY,
+              vx: (Math.random() - 0.5) * 28,
+              vy: -(68 + Math.random() * 68 + centerBias * 32),
+              age: 0,
+              life: 0.36 + Math.random() * 0.34 + centerBias * 0.14,
+              size: 15 + Math.random() * 14 + centerBias * 6,
+              seed: Math.random() * 100,
+              front: Math.random() < 0.24,
+            });
+          } else if (roll < 0.85) {
+            s.otFireParticles.push({
+              kind: 'spark',
+              x: spawnX,
+              y: spawnY - 8,
+              vx: (Math.random() - 0.5) * 75,
+              vy: -(110 + Math.random() * 125),
+              age: 0,
+              life: 0.45 + Math.random() * 0.45,
+              size: 1.5 + Math.random() * 1.6,
+              seed: Math.random() * 100,
+              front: Math.random() < 0.45,
+            });
+          } else {
+            s.otFireParticles.push({
+              kind: 'smoke',
+              x: spawnX + (Math.random() - 0.5) * 14,
+              y: fTopY - 8 - Math.random() * 12,
+              vx: (Math.random() - 0.5) * 22,
+              vy: -(42 + Math.random() * 34),
+              age: 0,
+              life: 0.9 + Math.random() * 0.65,
+              size: 18 + Math.random() * 14,
+              seed: Math.random() * 100,
+              front: false,
+            });
+          }
+        }
+      }
+
+      for (let i = s.otFireParticles.length - 1; i >= 0; i--) {
+        const p = s.otFireParticles[i];
+        p.age += dt;
+        if (p.age >= p.life) {
+          s.otFireParticles.splice(i, 1);
+          continue;
+        }
+        const curl = Math.sin(timeSec * 8.5 + p.seed + p.y * 0.04) * (p.kind === 'spark' ? 85 : 42);
+        p.vx += curl * dt;
+        p.vx *= Math.exp(-2.1 * dt);
+        if (p.kind === 'flame') {
+          p.vy -= 45 * dt;
+        } else if (p.kind === 'spark') {
+          p.vy += 28 * dt;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+
+      if (!isRewindingMotion) {
+        s.atCardTimer = hasAt ? Math.max(0, s.atCardTimer - dt) : 0;
+      }
+      const showAtCardImg = hasAt && s.atCardTimer > 0;
+      s.atCardAnim += ((showAtCardImg ? 1 : 0) - s.atCardAnim) * (1 - Math.exp(-11 * dt));
+      if (s.atCardAnim < 0.01 && !showAtCardImg) s.atCardTiles = [];
+
+      s.uSacFatAnim += ((hasUSac ? 1 : 0) - s.uSacFatAnim) * (1 - Math.exp(-12 * dt));
+      if (s.uSacFatAnim < 0.01 && !hasUSac) {
+        s.uSacTileIds.clear();
+        s.uSacPair = null;
+      }
+
+      s.uaAnim += ((hasUa ? 1 : 0) - s.uaAnim) * animLerp;
+      s.uaYellowAnim += ((hasUa ? 1 : 0) - s.uaYellowAnim) * (1 - Math.exp(-8 * dt));
+      if (s.uaYellowAnim < 0.01 && !hasUa) s.uaYellowTileIds.clear();
+
+      if (s.utScaleTimer > 0) {
+        if (!hasUt) {
+          s.utScaleTimer = Math.max(0, s.utScaleTimer - dt * 4.5);
+        } else {
+          s.utScaleTimer = Math.max(0, s.utScaleTimer - dt);
+        }
+        const elapsedShrink = 2.4 - s.utScaleTimer;
+        let targetUtScale = 1;
+        if (hasUt) {
+          if (elapsedShrink < 0.24) {
+            const p = elapsedShrink / 0.24;
+            targetUtScale = 1 - 0.48 * Math.sin(p * Math.PI * 0.5);
+          } else if (elapsedShrink < 0.85) {
+            targetUtScale = 0.52 + Math.sin(elapsedShrink * 14) * 0.015;
+          } else {
+            const back = Math.min(1, (elapsedShrink - 0.85) / 1.55);
+            targetUtScale = 1 - 0.48 * Math.pow(1 - back, 1.4);
+          }
+        }
+        s.utScale += (targetUtScale - s.utScale) * (1 - Math.exp(-14 * dt));
+      } else {
+        s.utScale += (1 - s.utScale) * (1 - Math.exp(-10 * dt));
+        if (Math.abs(s.utScale - 1) < 0.005) {
+          s.utScale = 1;
+          if (!hasUt) {
+            s.utScaleTileIds.clear();
+            s.utScalePivot = null;
+          }
+        }
+      }
+
+      s.toWebAnim += ((hasTo ? 1 : 0) - s.toWebAnim) * (1 - Math.exp(-6.5 * dt));
+      s.tuCardsAnim += ((hasTuSac ? 1 : 0) - s.tuCardsAnim) * (1 - Math.exp(-8.5 * dt));
+      if (s.tuCardsAnim < 0.01 && !hasTuSac) s.tuCardsList = [];
+
+      s.q3PromptAnim +=
+        (((q3Eligible && s.q3HintPhase === 'asking') ? 1 : 0) - s.q3PromptAnim) * animLerp;
+      s.q3HintAnim +=
+        (((q3Eligible && s.q3HintPhase === 'showing') ? 1 : 0) - s.q3HintAnim) * animLerp;
+      s.taHintAnim +=
+        (((playerGroup && !s.hasSteeredTa) ? 1 : 0) - s.taHintAnim) * animLerp;
+
+      if (s.quaSacTimer > 0) {
+        if (!hasQuaSac) {
+          s.quaSacTimer = Math.max(0, s.quaSacTimer - dt * 4.5);
+        } else {
+          s.quaSacTimer = Math.max(0, s.quaSacTimer - dt);
+        }
+        const elapsedPop = 2.0 - s.quaSacTimer;
+        let targetScale = 1;
+        if (hasQuaSac) {
+          if (elapsedPop < 0.24) {
+            const p = elapsedPop / 0.24;
+            targetScale = 1 + 0.68 * Math.sin(p * Math.PI * 0.5);
+          } else if (elapsedPop < 0.55) {
+            targetScale = 1.66 + Math.sin(elapsedPop * 18) * 0.025;
+          } else {
+            const back = Math.min(1, (elapsedPop - 0.55) / 1.45);
+            targetScale = 1 + 0.66 * Math.pow(1 - back, 1.45);
+          }
+        }
+        s.quaSacScale += (targetScale - s.quaSacScale) * (1 - Math.exp(-14 * dt));
+      } else {
+        s.quaSacScale += (1 - s.quaSacScale) * (1 - Math.exp(-10 * dt));
+        if (Math.abs(s.quaSacScale - 1) < 0.005) {
+          s.quaSacScale = 1;
+          if (!hasQuaSac) {
+            s.quaSacTileIds.clear();
+            s.quaSacPivot = null;
+          }
+        }
+      }
+
+      if (s.auRedTimer > 0) {
+        if (!hasAu) {
+          s.auRedTimer = Math.min(s.auRedTimer, 0.55);
+          s.auRedTimer = Math.max(0, s.auRedTimer - dt * 2.8);
+        } else {
+          s.auRedTimer = Math.max(0, s.auRedTimer - dt);
+        }
+        if (s.auRedTimer === 0) {
+          s.auRedTileIds.clear();
+        }
+      }
+
+      if (outcomeRef.current === 'PLAYING' && !isRewindingMotion && !s.tacCutscene) {
+        const playerTiles = playerGroup ? playerGroup.tiles : [];
+        let targetVx = 0;
+        let targetVy = 0;
+
+        const joy = joystickRef?.current;
+        const joyMag = joy ? Math.hypot(joy.x, joy.y) : 0;
+        if (playerTiles.length >= 2 && joy && joyMag > 0.08) {
+          const clampedMag = Math.min(1, joyMag);
+          const speed = 270 * clampedMag;
+          targetVx = (joy.x / joyMag) * speed;
+          targetVy = (joy.y / joyMag) * speed;
+          s.hasSteeredTa = true;
+        } else if (playerTiles.length >= 2 && s.floorSteering) {
+          const steerCoords = resolvePointerClientCoords(
+            s.activePointerType,
+            s.steerClientX,
+            s.steerClientY
+          );
+          const local = clientToElementLocal(canvas, steerCoords.clientX, steerCoords.clientY);
+          const { scale, offsetX, offsetY } = s.viewTransform;
+          const targetWx = (local.x - offsetX) / scale + s.cameraX;
+          const targetWy = (local.y - offsetY) / scale + s.cameraY;
+
+          const basePlayer = playerTiles.filter((t) => t.char !== '´');
+          const refTiles = basePlayer.length > 0 ? basePlayer : playerTiles;
+          const pCx = (refTiles[0].x + refTiles[refTiles.length - 1].x + cfg.tileSize) / 2;
+          const pCy = refTiles[0].y + (cfg.tileSize + cfg.tileDepth) / 2;
+          const dx = targetWx - pCx;
+          const dy = targetWy - pCy;
+          const dist = Math.hypot(dx, dy);
+
+          if (dist > 10) {
+            const maxSpeed = dist < 34 ? 270 * (dist / 34) : 270;
+            targetVx = (dx / dist) * maxSpeed;
+            targetVy = (dy / dist) * maxSpeed;
+          }
+        }
+
+        // Responsive acceleration while steering, smooth momentum glide after releasing
+        const isSteering = targetVx !== 0 || targetVy !== 0;
+        const velLerp = 1 - Math.exp((isSteering ? -13 : -3.4) * dt);
+        s.velX += (targetVx - s.velX) * velLerp;
+        s.velY += (targetVy - s.velY) * velLerp;
+        if (Math.hypot(s.velX, s.velY) < 2.5 && !isSteering) {
+          s.velX = 0;
+          s.velY = 0;
+        }
+
+        const playerIds = new Set(playerTiles.map((t) => t.id));
+        const tileH = cfg.tileSize + cfg.tileDepth;
+        const minRoomX = cfg.roomLeft + 10;
+        const maxRoomX = cfg.roomRight - cfg.tileSize - 10;
+        const minHallX = cfg.passageLeft + 4;
+        const maxHallX = cfg.passageRight - cfg.tileSize - 4;
+        const WALL_E = 0.82;
+        const BALL_E = 0.86;
+        const minDist = cfg.tileSize + 2;
+        const SUBSTEPS = 3;
+        const subDt = dt / SUBSTEPS;
+
+        const canPlacePlayerWalls = (tryDx: number, tryDy: number): boolean => {
+          if (s.tacCutscene || playerTiles.length < 2) return false;
+          const activePlayerTiles = playerTiles.filter((t) => playerIds.has(t.id));
+          if (activePlayerTiles.length < 2) return false;
+
+          const door1Passable =
+            !s.lockedDoor1 && ((hasRoom1Qua && s.passageAnim > 0.7) || anyInDoorway1);
+          const door2Passable =
+            !s.lockedDoor2 && ((s.hasCompletedTac && s.passage2Anim > 0.7) || anyInDoorway2);
+          const door3Passable =
+            !s.lockedDoor3 && ((hasRoom3Qua && s.passage3Anim > 0.7) || anyInDoorway3);
+
+          const baseActive = activePlayerTiles.filter((t) => !isToneChar(t.char));
+
+          for (const t of activePlayerTiles) {
+            const tileH = isToneChar(t.char)
+              ? getTileTopHeight(t.char, cfg)
+              : getTileTotalHeight(t.char, cfg);
+            const nx = t.x + tryDx;
+            const ny = t.y + tryDy;
+            const nMaxX = nx + cfg.tileSize;
+            const nMaxY = ny + tileH;
+
+            if (nx < cfg.roomLeft + 10 || nMaxX > cfg.roomRight - 10) return false;
+
+            // Stacked tone mark (`´`) floats above its host vowel inside the 2.5D top wall face;
+            // let its host vowel enforce room/corridor Y transitions so "tớ" never snags near Room 2/3/4 top walls.
+            const host = isToneChar(t.char)
+              ? baseActive.find(
+                  (v) =>
+                    isVowelForTone(v.char) &&
+                    Math.abs(t.x - v.x) <= 8 &&
+                    Math.abs(v.y - TONE_STACK_OFFSET_Y - t.y) <= 10
+                )
+              : undefined;
+            if (host) {
+              if (ny < cfg.room1Top - TONE_STACK_OFFSET_Y + 4 || nMaxY > cfg.room4Bottom - 8) {
+                return false;
+              }
+              continue;
+            }
+
+            if (ny < cfg.room1Top + 6 || nMaxY > cfg.room4Bottom - 8) return false;
+
+            // Hallway 1 (Room 1 <-> Room 2)
+            const inCorridor1 = nMaxY > cfg.room1Bottom && ny < cfg.room2Top;
+            if (inCorridor1) {
+              if (nx < cfg.passageLeft + 4 || nMaxX > cfg.passageRight - 4) return false;
+              if (!door1Passable) {
+                if (t.y >= cfg.room1Bottom + 12) {
+                  if (ny < cfg.room1Bottom + 16) return false;
+                } else {
+                  return false;
+                }
+              }
+            }
+
+            // Hallway 2 (Room 2 <-> Room 3)
+            const inCorridor2 = nMaxY > cfg.room2Bottom && ny < cfg.room3Top;
+            if (inCorridor2) {
+              if (nx < cfg.passageLeft + 4 || nMaxX > cfg.passageRight - 4) return false;
+              if (!door2Passable) {
+                if (t.y >= cfg.room2Bottom + 12) {
+                  if (ny < cfg.room2Bottom + 16) return false;
+                } else {
+                  return false;
+                }
+              }
+            }
+
+            // Hallway 3 (Room 3 <-> Room 4)
+            const inCorridor3 = nMaxY > cfg.room3Bottom && ny < cfg.room4Top;
+            if (inCorridor3) {
+              if (nx < cfg.passageLeft + 4 || nMaxX > cfg.passageRight - 4) return false;
+              if (!door3Passable) {
+                if (t.y >= cfg.room3Bottom + 12) {
+                  if (ny < cfg.room3Bottom + 16) return false;
+                } else {
+                  return false;
+                }
+              }
+            }
+          }
+
+          return true;
+        };
+
+        const getPlayerWallViolation = (tryDx: number, tryDy: number): number => {
+          const activePlayerTiles = playerTiles.filter((t) => playerIds.has(t.id));
+          if (activePlayerTiles.length < 2) return 0;
+
+          const door1Passable =
+            !s.lockedDoor1 && ((hasRoom1Qua && s.passageAnim > 0.7) || anyInDoorway1);
+          const door2Passable =
+            !s.lockedDoor2 && ((s.hasCompletedTac && s.passage2Anim > 0.7) || anyInDoorway2);
+          const door3Passable =
+            !s.lockedDoor3 && ((hasRoom3Qua && s.passage3Anim > 0.7) || anyInDoorway3);
+          const baseActive = activePlayerTiles.filter((t) => !isToneChar(t.char));
+
+          let viol = 0;
+          for (const t of activePlayerTiles) {
+            const tH = isToneChar(t.char)
+              ? getTileTopHeight(t.char, cfg)
+              : getTileTotalHeight(t.char, cfg);
+            const nx = t.x + tryDx;
+            const ny = t.y + tryDy;
+            const nMaxX = nx + cfg.tileSize;
+            const nMaxY = ny + tH;
+
+            if (nx < cfg.roomLeft + 10) viol += cfg.roomLeft + 10 - nx;
+            if (nMaxX > cfg.roomRight - 10) viol += nMaxX - (cfg.roomRight - 10);
+
+            const host = isToneChar(t.char)
+              ? baseActive.find(
+                  (v) =>
+                    isVowelForTone(v.char) &&
+                    Math.abs(t.x - v.x) <= 8 &&
+                    Math.abs(v.y - TONE_STACK_OFFSET_Y - t.y) <= 10
+                )
+              : undefined;
+            if (host) {
+              const minTY = cfg.room1Top - TONE_STACK_OFFSET_Y + 4;
+              if (ny < minTY) viol += minTY - ny;
+              if (nMaxY > cfg.room4Bottom - 8) viol += nMaxY - (cfg.room4Bottom - 8);
+              continue;
+            }
+
+            if (ny < cfg.room1Top + 6) viol += cfg.room1Top + 6 - ny;
+            if (nMaxY > cfg.room4Bottom - 8) viol += nMaxY - (cfg.room4Bottom - 8);
+
+            const corridors = [
+              { top: cfg.room1Bottom, bot: cfg.room2Top, open: door1Passable },
+              { top: cfg.room2Bottom, bot: cfg.room3Top, open: door2Passable },
+              { top: cfg.room3Bottom, bot: cfg.room4Top, open: door3Passable },
+            ];
+            for (const c of corridors) {
+              if (nMaxY > c.top && ny < c.bot) {
+                const leftPen = Math.max(0, cfg.passageLeft + 4 - nx);
+                const rightPen = Math.max(0, nMaxX - (cfg.passageRight - 4));
+                const horzPen = leftPen + rightPen;
+                if (horzPen > 0) {
+                  const vertPen = t.y >= c.top + 12 ? c.bot - ny : nMaxY - c.top;
+                  viol += Math.min(horzPen, Math.max(0.1, vertPen));
+                }
+                if (!c.open) {
+                  if (t.y >= c.top + 12) {
+                    if (ny < c.top + 16) viol += c.top + 16 - ny;
+                  } else {
+                    viol += Math.max(0.1, nMaxY - c.top);
+                  }
+                }
+              }
+            }
+          }
+          return viol;
+        };
+
+        const tileZones = new Map<string, DragZone>();
+        for (const t of s.tiles) {
+          tileZones.set(t.id, getTileDragZone(t.y, cfg, t.char));
+        }
+
+        const clampBilliardWalls = (t: LetterTile, zone: DragZone) => {
+          const b = getZoneBounds(zone, cfg, t.char);
+          let bounceSpeed = 0;
+          if (t.x < b.minX) {
+            t.x = b.minX;
+            bounceSpeed = Math.max(bounceSpeed, Math.abs(t.flyVx ?? 0));
+            t.flyVx = Math.abs(t.flyVx ?? 0) * WALL_E;
+          } else if (t.x > b.maxX) {
+            t.x = b.maxX;
+            bounceSpeed = Math.max(bounceSpeed, Math.abs(t.flyVx ?? 0));
+            t.flyVx = -Math.abs(t.flyVx ?? 0) * WALL_E;
+          }
+          if (t.y < b.minY) {
+            t.y = b.minY;
+            bounceSpeed = Math.max(bounceSpeed, Math.abs(t.flyVy ?? 0));
+            t.flyVy = Math.abs(t.flyVy ?? 0) * WALL_E;
+          } else if (t.y > b.maxY) {
+            t.y = b.maxY;
+            bounceSpeed = Math.max(bounceSpeed, Math.abs(t.flyVy ?? 0));
+            t.flyVy = -Math.abs(t.flyVy ?? 0) * WALL_E;
+          }
+          if (bounceSpeed > 45 && now - s.lastWallSoundAt > 65) {
+            s.lastWallSoundAt = now;
+            soundFX.playWallBounce(bounceSpeed);
+          }
+        };
+
+        const getPairCollision = (a: LetterTile, b: LetterTile) => {
+          const fatA = s.uSacTileIds.has(a.id) ? s.uSacFatAnim : 0;
+          const fatB = s.uSacTileIds.has(b.id) ? s.uSacFatAnim : 0;
+          const wA = cfg.tileSize * (1 + fatA * 0.34);
+          const wB = cfg.tileSize * (1 + fatB * 0.34);
+          const hA = getTileTopHeight(a.char, cfg) * (1 + fatA * 0.3);
+          const hB = getTileTopHeight(b.char, cfg) * (1 + fatB * 0.3);
+
+          const aCx = a.x + cfg.tileSize / 2;
+          const aCy = a.y + getTileTopHeight(a.char, cfg) / 2;
+          const bCx = b.x + cfg.tileSize / 2;
+          const bCy = b.y + getTileTopHeight(b.char, cfg) / 2;
+          const dx = bCx - aCx;
+          const dy = bCy - aCy;
+
+          // If either tile is plump round "ú", use true elliptical / circular shape collision
+          if (fatA > 0.25 || fatB > 0.25) {
+            const rx = (wA + wB) / 2;
+            const ry = (hA + hB) / 2;
+            const normDist = Math.hypot(dx / rx, dy / ry);
+            if (normDist >= 1) return null;
+            if (normDist < 0.001) return { nx: 1, ny: 0, overlap: rx };
+            const ux = dx / (rx * rx);
+            const uy = dy / (ry * ry);
+            const uMag = Math.hypot(ux, uy) || 1;
+            const overlap = (1 - normDist) * Math.min(rx, ry);
+            return { nx: ux / uMag, ny: uy / uMag, overlap };
+          }
+
+          const reqX = (wA + wB) / 2 + 1;
+          const reqY = (hA + hB) / 2;
+          const overlapX = reqX - Math.abs(dx);
+          const overlapY = reqY - Math.abs(dy);
+          if (overlapX <= 0 || overlapY <= 0) return null;
+
+          let nx = 0;
+          let ny = 0;
+          let overlap = 0;
+          if (overlapX < 14 && overlapY < 14) {
+            const sx = dx >= 0 ? 1 : -1;
+            const sy = dy >= 0 ? 1 : -1;
+            const cx = sx * overlapY;
+            const cy = sy * overlapX;
+            const mag = Math.hypot(cx, cy) || 1;
+            nx = cx / mag;
+            ny = cy / mag;
+            overlap = Math.min(overlapX, overlapY);
+          } else if (overlapX < overlapY) {
+            nx = dx >= 0 ? 1 : -1;
+            overlap = overlapX;
+          } else {
+            ny = dy >= 0 ? 1 : -1;
+            overlap = overlapY;
+          }
+          return { nx, ny, overlap };
+        };
+
+        const trackStartTile = playerTiles[0];
+        const prevPlayerX = trackStartTile ? trackStartTile.x : 0;
+        const prevPlayerY = trackStartTile ? trackStartTile.y : 0;
+
+        if (s.aSacPanic) {
+          if (
+            !hasASac ||
+            s.drag?.tileId === s.aSacPanic.aId ||
+            s.drag?.tileId === s.aSacPanic.toneId
+          ) {
+            s.aSacPanic = null;
+          }
+        }
+
+        const panicIds = s.aSacPanic
+          ? new Set([s.aSacPanic.aId, s.aSacPanic.toneId])
+          : null;
+
+        for (let stepIdx = 0; stepIdx < SUBSTEPS; stepIdx++) {
+          if ((s.velX !== 0 || s.velY !== 0) && playerIds.size >= 2) {
+            const taDx = s.velX * subDt;
+            const taDy = s.velY * subDt;
+            const baseViol = !canPlacePlayerWalls(0, 0) ? getPlayerWallViolation(0, 0) : 0;
+            if (taDx !== 0) {
+              let appliedDx = 0;
+              if (canPlacePlayerWalls(taDx, 0)) {
+                appliedDx = taDx;
+              } else if (canPlacePlayerWalls(taDx * 0.5, 0)) {
+                appliedDx = taDx * 0.5;
+              } else if (canPlacePlayerWalls(taDx * 0.25, 0)) {
+                appliedDx = taDx * 0.25;
+              } else if (baseViol > 0 && getPlayerWallViolation(taDx, 0) < baseViol) {
+                appliedDx = taDx;
+              }
+              if (appliedDx !== 0) {
+                playerTiles.forEach((t) => {
+                  if (playerIds.has(t.id)) t.x += appliedDx;
+                });
+              } else {
+                s.velX = 0;
+              }
+            }
+            if (taDy !== 0) {
+              let appliedDy = 0;
+              if (canPlacePlayerWalls(0, taDy)) {
+                appliedDy = taDy;
+              } else if (canPlacePlayerWalls(0, taDy * 0.5)) {
+                appliedDy = taDy * 0.5;
+              } else if (canPlacePlayerWalls(0, taDy * 0.25)) {
+                appliedDy = taDy * 0.25;
+              } else if (baseViol > 0 && getPlayerWallViolation(0, taDy) < baseViol) {
+                appliedDy = taDy;
+              }
+              if (appliedDy !== 0) {
+                playerTiles.forEach((t) => {
+                  if (playerIds.has(t.id)) t.y += appliedDy;
+                });
+              } else {
+                s.velY = 0;
+              }
+            }
+          }
+
+          if (s.aSacPanic) {
+            const aT = s.tiles.find((t) => t.id === s.aSacPanic?.aId);
+            const toneT = s.tiles.find((t) => t.id === s.aSacPanic?.toneId);
+            if (aT && toneT) {
+              const aZone = tileZones.get(aT.id) ?? 'room1';
+              const aB = getZoneBounds(aZone, cfg, aT.char);
+              const toneMinY = getZoneBounds(aZone, cfg, toneT.char).minY + TONE_STACK_OFFSET_Y;
+              const minCombinedY = Math.max(aB.minY, toneMinY);
+
+              aT.x += s.aSacPanic.vx * subDt;
+              aT.y += s.aSacPanic.vy * subDt;
+
+              let bouncedWall = false;
+              if (aT.x < aB.minX) {
+                aT.x = aB.minX;
+                s.aSacPanic.vx = Math.abs(s.aSacPanic.vx);
+                bouncedWall = true;
+              } else if (aT.x > aB.maxX) {
+                aT.x = aB.maxX;
+                s.aSacPanic.vx = -Math.abs(s.aSacPanic.vx);
+                bouncedWall = true;
+              }
+              if (aT.y < minCombinedY) {
+                aT.y = minCombinedY;
+                s.aSacPanic.vy = Math.abs(s.aSacPanic.vy);
+                bouncedWall = true;
+              } else if (aT.y > aB.maxY) {
+                aT.y = aB.maxY;
+                s.aSacPanic.vy = -Math.abs(s.aSacPanic.vy);
+                bouncedWall = true;
+              }
+              if (bouncedWall && now - s.lastWallSoundAt > 65) {
+                s.lastWallSoundAt = now;
+                soundFX.playWallBounce(420);
+              }
+
+              toneT.x = aT.x;
+              toneT.y = aT.y - TONE_STACK_OFFSET_Y;
+              const hop = 4 + Math.abs(Math.sin(timeSec * 20)) * 6;
+              aT.z = hop;
+              toneT.z = hop;
+              aT.flyVx = 0;
+              aT.flyVy = 0;
+              toneT.flyVx = 0;
+              toneT.flyVy = 0;
+
+              for (const other of s.tiles) {
+                if (other.id === aT.id || other.id === toneT.id || other.id === s.drag?.tileId) {
+                  continue;
+                }
+                const hit = getPairCollision(aT, other) ?? getPairCollision(toneT, other);
+                if (!hit) continue;
+                const { nx, ny, overlap } = hit;
+                const otherIsPlayer = playerIds.has(other.id);
+
+                if (otherIsPlayer) {
+                  aT.x -= nx * overlap;
+                  aT.y -= ny * overlap;
+                } else {
+                  aT.x -= nx * overlap * 0.55;
+                  aT.y -= ny * overlap * 0.55;
+                  other.x += nx * overlap * 0.45;
+                  other.y += ny * overlap * 0.45;
+                  clampBilliardWalls(other, tileZones.get(other.id) ?? 'room1');
+                }
+                aT.x = Math.max(aB.minX, Math.min(aB.maxX, aT.x));
+                aT.y = Math.max(minCombinedY, Math.min(aB.maxY, aT.y));
+                toneT.x = aT.x;
+                toneT.y = aT.y - TONE_STACK_OFFSET_Y;
+
+                const oVx = otherIsPlayer ? s.velX : other.flyVx ?? 0;
+                const oVy = otherIsPlayer ? s.velY : other.flyVy ?? 0;
+                const rvx = oVx - s.aSacPanic.vx;
+                const rvy = oVy - s.aSacPanic.vy;
+                const velN = rvx * nx + rvy * ny;
+                if (velN < 0) {
+                  s.aSacPanic.vx -= 1.65 * (-velN) * nx;
+                  s.aSacPanic.vy -= 1.65 * (-velN) * ny;
+                  const pSpeed = Math.hypot(s.aSacPanic.vx, s.aSacPanic.vy) || 1;
+                  s.aSacPanic.vx = (s.aSacPanic.vx / pSpeed) * 420;
+                  s.aSacPanic.vy = (s.aSacPanic.vy / pSpeed) * 420;
+                  if (!otherIsPlayer) {
+                    other.flyVx = oVx - 0.9 * velN * nx;
+                    other.flyVy = oVy - 0.9 * velN * ny;
+                    other.z = Math.max(other.z, 6);
+                  }
+                  if (now - s.lastHitSoundAt > 55) {
+                    s.lastHitSoundAt = now;
+                    soundFX.playBilliardHit(Math.abs(velN));
+                  }
+                }
+              }
+            }
+          }
+
+          for (const t of s.tiles) {
+            if (playerIds.has(t.id) || t.id === s.drag?.tileId || panicIds?.has(t.id)) {
+              t.flyVx = 0;
+              t.flyVy = 0;
+              continue;
+            }
+            const vx = t.flyVx ?? 0;
+            const vy = t.flyVy ?? 0;
+            if (vx !== 0 || vy !== 0) {
+              t.x += vx * subDt;
+              t.y += vy * subDt;
+              clampBilliardWalls(t, tileZones.get(t.id) ?? 'room1');
+            }
+          }
+
+          for (let i = 0; i < s.tiles.length; i++) {
+            const a = s.tiles[i];
+            if (a.id === s.drag?.tileId || panicIds?.has(a.id)) continue;
+            const aInPlayer = playerIds.has(a.id);
+
+            for (let j = i + 1; j < s.tiles.length; j++) {
+              const b = s.tiles[j];
+              if (b.id === s.drag?.tileId || panicIds?.has(b.id)) continue;
+              const bInPlayer = playerIds.has(b.id);
+              if (aInPlayer && bInPlayer) continue;
+              if (
+                s.tacEjectImmuneTimer > 0 &&
+                ((s.tacEjectImmuneIds.has(a.id) && bInPlayer) ||
+                  (s.tacEjectImmuneIds.has(b.id) && aInPlayer))
+              ) {
+                continue;
+              }
+
+              // If a fast thrown/launched block strikes "ta"/"tớ", allow splitting "ta"/"tớ" apart (except mid-hallway)
+              const playerInHallway = playerTiles.some((t) => {
+                const z = tileZones.get(t.id) ?? 'room1';
+                return z === 'hallway' || z === 'hallway2' || z === 'hallway3';
+              });
+              const aFlySpeed = Math.hypot(a.flyVx ?? 0, a.flyVy ?? 0);
+              const bFlySpeed = Math.hypot(b.flyVx ?? 0, b.flyVy ?? 0);
+              const splitPlayerByB = aInPlayer && !playerInHallway && bFlySpeed >= 380;
+              const splitPlayerByA = bInPlayer && !playerInHallway && aFlySpeed >= 380;
+
+              const aSolid = aInPlayer && !splitPlayerByB;
+              const bSolid = bInPlayer && !splitPlayerByA;
+
+              const kickVx = s.velX * 1.1;
+              const kickVy = s.velY * 1.1;
+              const avx = aInPlayer ? (splitPlayerByB ? s.velX : kickVx) : a.flyVx ?? 0;
+              const avy = aInPlayer ? (splitPlayerByB ? s.velY : kickVy) : a.flyVy ?? 0;
+              const bvx = bInPlayer ? (splitPlayerByA ? s.velX : kickVx) : b.flyVx ?? 0;
+              const bvy = bInPlayer ? (splitPlayerByA ? s.velY : kickVy) : b.flyVy ?? 0;
+              if (avx === 0 && avy === 0 && bvx === 0 && bvy === 0) continue;
+
+              const hit = getPairCollision(a, b);
+              if (!hit) continue;
+              const { nx, ny, overlap } = hit;
+
+              if (aSolid) {
+                b.x += nx * overlap;
+                b.y += ny * overlap;
+                clampBilliardWalls(b, tileZones.get(b.id) ?? 'room1');
+                const remHit = getPairCollision(a, b);
+                if (remHit && remHit.overlap > 0.5) {
+                  const rx = -remHit.nx * remHit.overlap;
+                  const ry = -remHit.ny * remHit.overlap;
+                  const ax = canPlacePlayerWalls(rx, 0)
+                    ? rx
+                    : canPlacePlayerWalls(rx * 0.5, 0)
+                      ? rx * 0.5
+                      : canPlacePlayerWalls(rx * 0.25, 0)
+                        ? rx * 0.25
+                        : 0;
+                  if (ax !== 0) {
+                    playerTiles.forEach((t) => {
+                      if (playerIds.has(t.id)) t.x += ax;
+                    });
+                  }
+                  const ay = canPlacePlayerWalls(0, ry)
+                    ? ry
+                    : canPlacePlayerWalls(0, ry * 0.5)
+                      ? ry * 0.5
+                      : canPlacePlayerWalls(0, ry * 0.25)
+                        ? ry * 0.25
+                        : 0;
+                  if (ay !== 0) {
+                    playerTiles.forEach((t) => {
+                      if (playerIds.has(t.id)) t.y += ay;
+                    });
+                  }
+                }
+              } else if (bSolid) {
+                a.x -= nx * overlap;
+                a.y -= ny * overlap;
+                clampBilliardWalls(a, tileZones.get(a.id) ?? 'room1');
+                const remHit = getPairCollision(a, b);
+                if (remHit && remHit.overlap > 0.5) {
+                  const rx = remHit.nx * remHit.overlap;
+                  const ry = remHit.ny * remHit.overlap;
+                  const ax = canPlacePlayerWalls(rx, 0)
+                    ? rx
+                    : canPlacePlayerWalls(rx * 0.5, 0)
+                      ? rx * 0.5
+                      : canPlacePlayerWalls(rx * 0.25, 0)
+                        ? rx * 0.25
+                        : 0;
+                  if (ax !== 0) {
+                    playerTiles.forEach((t) => {
+                      if (playerIds.has(t.id)) t.x += ax;
+                    });
+                  }
+                  const ay = canPlacePlayerWalls(0, ry)
+                    ? ry
+                    : canPlacePlayerWalls(0, ry * 0.5)
+                      ? ry * 0.5
+                      : canPlacePlayerWalls(0, ry * 0.25)
+                        ? ry * 0.25
+                        : 0;
+                  if (ay !== 0) {
+                    playerTiles.forEach((t) => {
+                      if (playerIds.has(t.id)) t.y += ay;
+                    });
+                  }
+                }
+              } else {
+                a.x -= nx * overlap * 0.5;
+                a.y -= ny * overlap * 0.5;
+                b.x += nx * overlap * 0.5;
+                b.y += ny * overlap * 0.5;
+                clampBilliardWalls(a, tileZones.get(a.id) ?? 'room1');
+                clampBilliardWalls(b, tileZones.get(b.id) ?? 'room1');
+              }
+
+              const rvx = bvx - avx;
+              const rvy = bvy - avy;
+              const velAlongNormal = rvx * nx + rvy * ny;
+              if (velAlongNormal < 0) {
+                if (aSolid) {
+                  // Realistic inelastic push when player walks into a tile (prevents wall slingshot back onto player)
+                  b.flyVx = bvx - 1.08 * velAlongNormal * nx;
+                  b.flyVy = bvy - 1.08 * velAlongNormal * ny;
+                  if (Math.abs(velAlongNormal) > 80) {
+                    b.z = Math.max(b.z, 5);
+                  }
+                } else if (bSolid) {
+                  a.flyVx = avx + 1.08 * velAlongNormal * nx;
+                  a.flyVy = avy + 1.08 * velAlongNormal * ny;
+                  if (Math.abs(velAlongNormal) > 80) {
+                    a.z = Math.max(a.z, 5);
+                  }
+                } else {
+                  const GENTLE_WORD_SNAP_IMPACT = 115;
+                  const maxPairSpeed = Math.max(aFlySpeed, bFlySpeed);
+                  const impactSpeed = Math.abs(velAlongNormal);
+                  let snappedWord = false;
+
+                  if (
+                    !s.tacCutscene &&
+                    !panicIds?.has(a.id) &&
+                    !panicIds?.has(b.id) &&
+                    impactSpeed <= GENTLE_WORD_SNAP_IMPACT &&
+                    maxPairSpeed <= GENTLE_WORD_SNAP_IMPACT
+                  ) {
+                    const mover = aFlySpeed >= bFlySpeed ? a : b;
+                    const target = mover === a ? b : a;
+                    const moverZone = tileZones.get(mover.id) ?? 'room1';
+                    const targetZone = tileZones.get(target.id) ?? 'room1';
+                    if (moverZone === targetZone) {
+                      const snap = findSnapCandidate(
+                        mover.id,
+                        mover.x,
+                        mover.y,
+                        s.tiles,
+                        cfg,
+                        moverZone
+                      );
+                      if (
+                        snap &&
+                        (snap.kind === 'attach' ||
+                          snap.kind === 'stackTop' ||
+                          snap.kind === 'stackBottom')
+                      ) {
+                        const previewTiles = s.tiles.map((t) =>
+                          t.id === mover.id ? { ...t, x: snap.x, y: snap.y } : t
+                        );
+                        const previewGroups = computeWordGroups(previewTiles, cfg, null);
+                        const formed = previewGroups.find((g) =>
+                          g.tiles.some((t) => t.id === mover.id)
+                        );
+                        if (formed?.isWord && !(s.hasCompletedTac && formed.text === 'ác')) {
+                          mover.x = snap.x;
+                          mover.y = snap.y;
+                          mover.z = 0;
+                          mover.targetZ = 0;
+                          mover.scale = 1.1;
+                          for (const ft of formed.tiles) {
+                            const live = s.tiles.find((t) => t.id === ft.id);
+                            if (live) {
+                              live.flyVx = 0;
+                              live.flyVy = 0;
+                            }
+                          }
+                          if (snap.kind === 'stackTop' || snap.kind === 'stackBottom') {
+                            soundFX.playSnapTone();
+                          } else {
+                            soundFX.playDrop(true);
+                          }
+                          snappedWord = true;
+                        }
+                      }
+                    }
+                  }
+
+                  if (snappedWord) {
+                    continue;
+                  }
+
+                  const imp = (-(1 + BALL_E) * velAlongNormal) / 2;
+                  a.flyVx = avx - imp * nx;
+                  a.flyVy = avy - imp * ny;
+                  b.flyVx = bvx + imp * nx;
+                  b.flyVy = bvy + imp * ny;
+
+                  if (splitPlayerByB) {
+                    playerIds.delete(a.id);
+                    s.floorSteering = false;
+                    s.activePointerId = null;
+                    s.velX = 0;
+                    s.velY = 0;
+                    a.z = Math.max(a.z, 6);
+                    soundFX.playSplitPlayer();
+                    if (!s.hasShownTaSplitHint && playerGroup?.isTa && s.currentRoom <= 2) {
+                      s.hasShownTaSplitHint = true;
+                      s.taSplitHintTimer = 5.5;
+                      soundFX.playHintPop();
+                    }
+                  }
+                  if (splitPlayerByA) {
+                    playerIds.delete(b.id);
+                    s.floorSteering = false;
+                    s.activePointerId = null;
+                    s.velX = 0;
+                    s.velY = 0;
+                    b.z = Math.max(b.z, 6);
+                    soundFX.playSplitPlayer();
+                    if (!s.hasShownTaSplitHint && playerGroup?.isTa && s.currentRoom <= 2) {
+                      s.hasShownTaSplitHint = true;
+                      s.taSplitHintTimer = 5.5;
+                      soundFX.playHintPop();
+                    }
+                  }
+                }
+
+                const impact = Math.abs(velAlongNormal);
+                if (impact > 40 && now - s.lastHitSoundAt > 55) {
+                  s.lastHitSoundAt = now;
+                  soundFX.playBilliardHit(impact);
+                }
+              }
+            }
+          }
+        }
+
+        if (s.aSacPanic) {
+          s.aSacPanic.timer -= dt;
+          s.aSacPanic.shoutCooldown -= dt;
+          if (s.aSacPanic.shoutCooldown <= 0) {
+            s.aSacPanic.shoutCooldown = 0.42;
+            soundFX.playShout(0.025);
+          }
+          if (s.aSacPanic.timer <= 0) {
+            const aT = s.tiles.find((t) => t.id === s.aSacPanic?.aId);
+            const toneT = s.tiles.find((t) => t.id === s.aSacPanic?.toneId);
+            if (aT && toneT) {
+              const aZone = tileZones.get(aT.id) ?? 'room1';
+              const shatterAng =
+                Math.atan2(s.aSacPanic.vy, s.aSacPanic.vx) +
+                Math.PI * 0.5 +
+                (Math.random() - 0.5) * 0.7;
+              const shatterSpeed = 340;
+              const sx = Math.cos(shatterAng);
+              const sy = Math.sin(shatterAng);
+              aT.flyVx = sx * shatterSpeed;
+              aT.flyVy = sy * shatterSpeed;
+              toneT.flyVx = -sx * shatterSpeed * 1.15;
+              toneT.flyVy = -sy * shatterSpeed * 1.15;
+              aT.x += sx * 15;
+              aT.y += sy * 15;
+              toneT.x -= sx * 15;
+              toneT.y -= sy * 15;
+              clampBilliardWalls(aT, aZone);
+              clampBilliardWalls(toneT, tileZones.get(toneT.id) ?? aZone);
+              aT.z = 12;
+              toneT.z = 14;
+              soundFX.playSplitPlayer();
+              soundFX.playWordBreak();
+            }
+            s.aSacPanic = null;
+          }
+        }
+
+        if (trackStartTile && playerIds.size >= 2) {
+          const movedDist = Math.hypot(
+            trackStartTile.x - prevPlayerX,
+            trackStartTile.y - prevPlayerY
+          );
+          if (movedDist > 0.15) {
+            s.stepDistAccum += movedDist;
+            if (s.stepDistAccum >= 36) {
+              s.stepDistAccum = 0;
+              soundFX.playStep();
+            }
+            if (s.catGrains.length > 0) {
+              let kickedAny = false;
+              for (const g of s.catGrains) {
+                for (const pt of playerTiles) {
+                  if (!playerIds.has(pt.id)) continue;
+                  const pCx = pt.x + cfg.tileSize / 2;
+                  const pFootY = pt.y + cfg.tileSize + cfg.tileDepth - 8;
+                  const dx = g.x - pCx;
+                  const dy = g.y - pFootY;
+                  const d = Math.hypot(dx, dy);
+                  if (d < 34) {
+                    const inv = d > 1 ? 1 / d : 1;
+                    g.settled = false;
+                    g.vx += s.velX * 0.55 + dx * inv * (55 + Math.random() * 55);
+                    g.vy -= 95 + Math.random() * 115;
+                    kickedAny = true;
+                    break;
+                  }
+                }
+              }
+              if (kickedAny) {
+                s.sandActive = true;
+                s.sandSorted = false;
+              }
+            }
+            if (s.tuaSacDrops.length > 0) {
+              let splashedAny = false;
+              for (const d of s.tuaSacDrops) {
+                for (const pt of playerTiles) {
+                  if (!playerIds.has(pt.id)) continue;
+                  const pCx = pt.x + cfg.tileSize / 2;
+                  const pFootY = pt.y + cfg.tileSize + cfg.tileDepth - 8;
+                  const dx = d.x - pCx;
+                  const dy = d.y - pFootY;
+                  const dist = Math.hypot(dx, dy);
+                  if (dist < 38) {
+                    const inv = dist > 1 ? 1 / dist : 1;
+                    d.settled = false;
+                    d.vx += s.velX * 0.7 + dx * inv * (85 + Math.random() * 75);
+                    d.vy -= 120 + Math.random() * 135;
+                    splashedAny = true;
+                    break;
+                  }
+                }
+              }
+              if (splashedAny) {
+                s.waterActive = true;
+                s.waterSorted = false;
+                const now = performance.now();
+                if (now - s.lastWaterSoundAt > 180) {
+                  s.lastWaterSoundAt = now;
+                  soundFX.playWaterSplash(0.45);
+                }
+              }
+            }
+          } else {
+            s.stepDistAccum = Math.min(s.stepDistAccum, 22);
+          }
+        }
+
+        // Unused bounds vars suppressed safely — keep clean
+        void minDist;
+        void tileH;
+        void minRoomX;
+        void maxRoomX;
+        void minHallX;
+        void maxHallX;
+
+        const friction = Math.exp(-2.4 * dt);
+        let anyMoving = Boolean(s.aSacPanic);
+        for (const t of s.tiles) {
+          if (playerIds.has(t.id) || t.id === s.drag?.tileId || panicIds?.has(t.id)) continue;
+          const vx = (t.flyVx ?? 0) * friction;
+          const vy = (t.flyVy ?? 0) * friction;
+          if (Math.hypot(vx, vy) < 10) {
+            t.flyVx = 0;
+            t.flyVy = 0;
+          } else {
+            t.flyVx = vx;
+            t.flyVy = vy;
+            anyMoving = true;
+          }
+        }
+
+        if (s.wasAnyTileMoving && !anyMoving) {
+          onSaveProgressRef.current({
+            currentRoom: s.currentRoom,
+            tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+            hasSteeredTa: s.hasSteeredTa,
+            hasCompletedTac: s.hasCompletedTac,
+            hasSeenAc: s.hasSeenAc,
+          });
+        }
+        s.wasAnyTileMoving = anyMoving;
+
+        // Player walking over floor candy ("viên cẹo của ác nhân!") or fried fish ("có con cá chiên")
+        if (playerIds.size >= 2) {
+          if (s.floorCandy) {
+            const fc = s.floorCandy;
+            const touchedCandy = playerTiles.some((t) => {
+              if (!playerIds.has(t.id)) return false;
+              const cx = t.x + cfg.tileSize / 2;
+              const cy = t.y + getTileTopHeight(t.char, cfg) / 2;
+              return Math.hypot(cx - fc.x, cy - fc.y) < 44;
+            });
+            if (touchedCandy) {
+              s.floorCandy = null;
+              soundFX.playCandyCollect();
+              triggerAchievement('viên cẹo của ác nhân!');
+            }
+          }
+
+          if (hasCaSac && caSacGroup && s.caSacAnim > 0.45) {
+            const baseFish = caSacGroup.tiles.filter((t) => !isToneChar(t.char));
+            const refFish = baseFish.length > 0 ? baseFish : caSacGroup.tiles;
+            const fCx = (Math.min(...refFish.map((t) => t.vx)) + Math.max(...refFish.map((t) => t.vx)) + cfg.tileSize) / 2;
+            const fCy = (Math.min(...refFish.map((t) => t.vy)) + Math.max(...refFish.map((t) => t.vy)) + cfg.tileSize + cfg.tileDepth) / 2;
+            const fishIds = new Set(caSacGroup.tiles.map((t) => t.id));
+            const touchedFish = playerTiles.some((t) => {
+              if (!playerIds.has(t.id) || fishIds.has(t.id)) return false;
+              const cx = t.x + cfg.tileSize / 2;
+              const cy = t.y + getTileTopHeight(t.char, cfg) / 2;
+              return Math.hypot(cx - fCx, cy - fCy) < 56;
+            });
+            if (touchedFish) {
+              const zone = getTileDragZone(refFish[0].y, cfg, refFish[0].char);
+              const zb = getZoneBounds(zone, cfg, 'a');
+              const sortedFish = [...caSacGroup.tiles].sort((x, y) => x.x - y.x);
+              const offsets = [
+                { dx: -44, dy: -16, vx: -58, vy: -32 },
+                { dx: 36, dy: 24, vx: 55, vy: 28 },
+                { dx: 8, dy: -52, vx: 22, vy: -52 },
+              ];
+              sortedFish.forEach((ft, idx) => {
+                const off = offsets[idx % offsets.length];
+                const bTile = getZoneBounds(zone, cfg, ft.char);
+                ft.x = Math.max(bTile.minX, Math.min(bTile.maxX, ft.x + off.dx));
+                ft.y = Math.max(bTile.minY, Math.min(bTile.maxY, ft.y + off.dy));
+                ft.flyVx = off.vx;
+                ft.flyVy = off.vy;
+                ft.z = 11;
+              });
+              void zb;
+              s.caSacAnim = 0;
+              s.caSacTimer = 0;
+              s.caSacTiles = [];
+              s.caSacFishHovered = false;
+              s.wasAnyTileMoving = true;
+              soundFX.playFishCollect();
+              triggerAchievement('có con cá chiên');
+              onSaveProgressRef.current({
+                currentRoom: s.currentRoom,
+                tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+                hasSteeredTa: s.hasSteeredTa,
+                hasCompletedTac: s.hasCompletedTac,
+                hasSeenAc: s.hasSeenAc,
+              });
+            }
+          }
+        }
+      }
+
+      // Smooth camera tracking along Rooms 1 -> 2 -> 3 -> 4 + focus on summoned tác / ác
+      if (!isRewindingMotion) {
+        const defaultRoomCamY =
+          s.currentRoom === 4
+            ? ROOM4_CAMERA_Y
+            : s.currentRoom === 3
+              ? ROOM3_CAMERA_Y
+              : s.currentRoom === 2
+                ? ROOM2_CAMERA_Y
+                : 0;
+        let targetCamX = 0;
+        let targetCamY = defaultRoomCamY;
+
+        if (s.tacCutscene) {
+          const tacTiles = s.tacCutscene.tileIds
+            .map((id) => s.tiles.find((t) => t.id === id))
+            .filter((t): t is LetterTile => Boolean(t));
+          const baseTac = tacTiles.filter((t) => !isToneChar(t.char));
+          const refTac = baseTac.length > 0 ? baseTac : tacTiles;
+          if (refTac.length > 0) {
+            const cx =
+              (Math.min(...refTac.map((t) => t.vx)) +
+                Math.max(...refTac.map((t) => t.vx)) +
+                cfg.tileSize) /
+              2;
+            const cy = refTac[0].vy + cfg.tileSize / 2 - 4;
+            s.tacCutscene.spotX = cx;
+            s.tacCutscene.spotY = cy;
+          }
+          targetCamX = s.tacCutscene.spotX - VIEW_W / 2;
+          targetCamY = s.tacCutscene.spotY - VIEW_H / 2 - 36;
+        } else if (s.acCameraFocus && hasAc && acGroup && !s.hasCompletedTac) {
+          const baseAc = acGroup.tiles.filter((t) => !isToneChar(t.char));
+          const refAc = baseAc.length > 0 ? baseAc : acGroup.tiles;
+          if (refAc.length > 0) {
+            const acCx =
+              (Math.min(...refAc.map((t) => t.vx)) +
+                Math.max(...refAc.map((t) => t.vx)) +
+                cfg.tileSize) /
+              2;
+            const acCy = refAc[0].vy + cfg.tileSize / 2 - 4;
+            targetCamX = acCx - VIEW_W / 2;
+            targetCamY = acCy - VIEW_H / 2 - 36;
+          }
+        } else if (!s.drag && playerGroup && playerGroup.tiles.length >= 2) {
+          const enter1Start = cfg.room1Bottom - 70;
+          const enter1End = cfg.room2Top;
+          const enter2Start = cfg.room2Bottom - 70;
+          const enter2End = cfg.room3Top;
+          const enter3Start = cfg.room3Bottom - 70;
+          const enter3End = cfg.room4Top;
+          const basePlayer = playerGroup.tiles.filter((t) => t.char !== '´');
+          const trackTile = basePlayer[0] ?? playerGroup.tiles[0];
+          const ty = trackTile.y;
+
+          if (ty <= enter1Start && !s.lockedDoor1) {
+            targetCamY = 0;
+            if (s.currentRoom !== 1) {
+              s.currentRoom = 1;
+              onRoomChangeRef.current?.(1);
+              showBanner('màn 1');
+              soundFX.playRoomEnter();
+              onSaveProgressRef.current({
+                currentRoom: 1,
+                tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+                hasSteeredTa: s.hasSteeredTa,
+                hasCompletedTac: s.hasCompletedTac,
+                hasSeenAc: s.hasSeenAc,
+              });
+            }
+          } else if (ty < enter1End && !s.lockedDoor1) {
+            const frac = (ty - enter1Start) / (enter1End - enter1Start);
+            targetCamY = frac * ROOM2_CAMERA_Y;
+          } else if (ty <= enter2Start && !s.lockedDoor2) {
+            targetCamY = ROOM2_CAMERA_Y;
+            if (s.currentRoom !== 2) {
+              const cameFromRoom1 = s.currentRoom === 1;
+              s.currentRoom = 2;
+              onRoomChangeRef.current?.(2);
+              if (!s.lockedDoor1) {
+                s.lockedDoor1 = true;
+                soundFX.playDoorLock();
+              }
+              showBanner('màn 2');
+              soundFX.playRoomEnter();
+              if (cameFromRoom1) {
+                triggerAchievement('toi biet noi tieng viet', 1);
+              }
+              onSaveProgressRef.current({
+                currentRoom: 2,
+                tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+                hasSteeredTa: s.hasSteeredTa,
+                hasCompletedTac: s.hasCompletedTac,
+                hasSeenAc: s.hasSeenAc,
+              });
+            }
+          } else if (ty < enter2End && !s.lockedDoor2) {
+            const frac = (ty - enter2Start) / (enter2End - enter2Start);
+            targetCamY = ROOM2_CAMERA_Y + frac * (ROOM3_CAMERA_Y - ROOM2_CAMERA_Y);
+          } else if (ty <= enter3Start && !s.lockedDoor3) {
+            targetCamY = ROOM3_CAMERA_Y;
+            if (s.currentRoom !== 3) {
+              s.currentRoom = 3;
+              onRoomChangeRef.current?.(3);
+              s.lockedDoor1 = true;
+              if (!s.lockedDoor2) {
+                s.lockedDoor2 = true;
+                soundFX.playDoorLock();
+              }
+              showBanner('màn 3');
+              soundFX.playRoomEnter();
+              onSaveProgressRef.current({
+                currentRoom: 3,
+                tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+                hasSteeredTa: s.hasSteeredTa,
+                hasCompletedTac: s.hasCompletedTac,
+                hasSeenAc: s.hasSeenAc,
+              });
+            }
+          } else if (ty < enter3End && !s.lockedDoor3) {
+            const frac = (ty - enter3Start) / (enter3End - enter3Start);
+            targetCamY = ROOM3_CAMERA_Y + frac * (ROOM4_CAMERA_Y - ROOM3_CAMERA_Y);
+          } else {
+            targetCamY = ROOM4_CAMERA_Y;
+            if (s.currentRoom !== 4) {
+              s.currentRoom = 4;
+              onRoomChangeRef.current?.(4);
+              s.lockedDoor1 = true;
+              s.lockedDoor2 = true;
+              if (!s.lockedDoor3) {
+                s.lockedDoor3 = true;
+                soundFX.playDoorLock();
+              }
+              showBanner('màn 4');
+              soundFX.playWin();
+              onSaveProgressRef.current({
+                currentRoom: 4,
+                tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+                hasSteeredTa: s.hasSteeredTa,
+                hasCompletedTac: s.hasCompletedTac,
+                hasSeenAc: s.hasSeenAc,
+              });
+            }
+          }
+        }
+        const camLerp = 1 - Math.exp(-8 * dt);
+        s.cameraX += (targetCamX - s.cameraX) * camLerp;
+        s.cameraY += (targetCamY - s.cameraY) * camLerp;
+      }
+
+      // Record 6s rolling history when playing normally
+      if (isActiveRef.current && outcomeRef.current === 'PLAYING' && !s.rewind && !s.tacCutscene) {
+        s.elapsedGameTime += dt;
+        s.historyTimer += dt;
+        if (s.historyTimer >= 0.05) {
+          s.historyTimer = 0;
+          s.history.push(
+            makeHistoryFrame(
+              s.tiles,
+              s.currentRoom,
+              s.cameraY,
+              s.elapsedGameTime,
+              s.lockedDoor1,
+              s.lockedDoor2,
+              s.lockedDoor3,
+              s.hasCreatedRoom1Qua,
+              s.hasCreatedRoom3Qua,
+              s.hasCreatedToSac,
+              s.hasCompletedTac,
+              s.hasSeenAc
+            )
+          );
+          const cutoff = s.elapsedGameTime - 6.0;
+          while (s.history.length > 2 && s.history[1].time < cutoff) {
+            s.history.shift();
+          }
+        }
+      }
+
+      const tileLerp = 1 - Math.exp(-20 * dt);
+      const safeDt = Math.max(0.001, rawDt);
+      const cs = camBlurStateRef.current;
+      const instCamVx = (s.cameraX - prevCamX) / safeDt;
+      const instCamVy = (s.cameraY - prevCamY) / safeDt;
+      const camVelLerp = 1 - Math.exp(-24 * safeDt);
+      cs.vx += (instCamVx - cs.vx) * camVelLerp;
+      cs.vy += (instCamVy - cs.vy) * camVelLerp;
+
+      const blurOn = isMotionBlurEnabled();
+      const camScreenScale = s.viewTransform.scale || 1;
+      const camSpeedPx = Math.hypot(cs.vx, cs.vy) * camScreenScale;
+      const rawCamBlur =
+        !blurOn || prefersReducedMotionRef.current || !isActiveRef.current || isPausedRef.current
+          ? 0
+          : Math.min(8.5, Math.max(0, (camSpeedPx - 60) / 135));
+      const camBlurLerp = 1 - Math.exp(-(rawCamBlur > cs.blur ? 24 : 18) * safeDt);
+      cs.blur += (rawCamBlur - cs.blur) * camBlurLerp;
+
+      const alignEl = camBlurAlignRef.current;
+      const unalignEl = camBlurUnalignRef.current;
+      const feBlur = camFeBlurRef.current;
+      if (alignEl && unalignEl && feBlur) {
+        const camWorldSpeed = Math.hypot(cs.vx, cs.vy);
+        if (cs.blur > 0.08 && camWorldSpeed > 1) {
+          const camAngleDeg = (Math.atan2(cs.vy, cs.vx) * 180) / Math.PI;
+          alignEl.style.transform = `rotate(${camAngleDeg.toFixed(2)}deg)`;
+          unalignEl.style.transform = `rotate(${(-camAngleDeg).toFixed(2)}deg)`;
+          feBlur.setAttribute(
+            'stdDeviation',
+            `${cs.blur.toFixed(2)} ${(cs.blur * 0.06).toFixed(2)}`
+          );
+          if (!cs.active) {
+            alignEl.style.filter = 'url(#game-cam-motion-blur)';
+            cs.active = true;
+          }
+        } else if (cs.active) {
+          alignEl.style.filter = '';
+          alignEl.style.transform = '';
+          unalignEl.style.transform = '';
+          feBlur.setAttribute('stdDeviation', '0 0');
+          cs.active = false;
+        }
+      }
+
+      const tvMap = tileVelRef.current;
+      const tvLerp = 1 - Math.exp(-26 * safeDt);
+      for (const tile of s.tiles) {
+        const prevVx = tile.vx;
+        const prevVy = tile.vy;
+        const prevZ = tile.z;
+
+        const isPanicTile =
+          s.aSacPanic !== null &&
+          (tile.id === s.aSacPanic.aId || tile.id === s.aSacPanic.toneId);
+
+        if (
+          s.drag?.tileId === tile.id ||
+          isPanicTile ||
+          Math.hypot(tile.flyVx ?? 0, tile.flyVy ?? 0) > 1
+        ) {
+          tile.vx = tile.x;
+          tile.vy = tile.y;
+        } else {
+          tile.vx += (tile.x - tile.vx) * tileLerp;
+          tile.vy += (tile.y - tile.vy) * tileLerp;
+        }
+        tile.z += (tile.targetZ - tile.z) * tileLerp;
+        tile.scale += (1 - tile.scale) * tileLerp;
+        if (tile.trail.length > 0) tile.trail.length = 0;
+
+        const instVx = (tile.vx - prevVx) / safeDt;
+        const instVy = (tile.vy - tile.z - (prevVy - prevZ)) / safeDt;
+        let tv = tvMap.get(tile.id);
+        if (!tv) {
+          tv = { vx: 0, vy: 0, blur: 0 };
+          tvMap.set(tile.id, tv);
+        }
+        tv.vx += (instVx - tv.vx) * tvLerp;
+        tv.vy += (instVy - tv.vy) * tvLerp;
+
+        const relVx = tv.vx - cs.vx;
+        const relVy = tv.vy - cs.vy;
+        const relSpeed = Math.hypot(relVx, relVy);
+        const rawTileBlur =
+          !blurOn || prefersReducedMotionRef.current
+            ? 0
+            : Math.min(7.5, Math.max(0, (relSpeed - 95) / 185));
+        const tileBlurLerp = 1 - Math.exp(-(rawTileBlur > tv.blur ? 24 : 18) * safeDt);
+        tv.blur += (rawTileBlur - tv.blur) * tileBlurLerp;
+      }
+
+      if (parentEl) {
+        const expW = Math.max(1, Math.floor(parentEl.clientWidth * s.dpr));
+        const expH = Math.max(1, Math.floor(parentEl.clientHeight * s.dpr));
+        if (Math.abs(expW - canvas.width) > 1 || Math.abs(expH - canvas.height) > 1) {
+          resize();
+        }
+      }
+      const dpr = s.dpr;
+      ctx.save();
+      didCtxSave = true;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#fffef8';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const { scale, offsetX, offsetY } = s.viewTransform;
+      ctx.setTransform(
+        scale * dpr,
+        0,
+        0,
+        scale * dpr,
+        (offsetX - s.cameraX * scale) * dpr,
+        (offsetY - s.cameraY * scale) * dpr
+      );
+
+      drawStaticContinuousWorld(ctx, cfg, dpr);
+      if (s.otRedAnim > 0.015 && s.otFireTiles.length > 0) {
+        drawOtFloorAndWallScorch(ctx, s.otFireTiles, cfg, s.otRedAnim, timeSec);
+      }
+      drawMoveRipples(ctx, s.ripples);
+
+      // Spiderweb spans the entire continuous world underneath tiles
+      if (s.toWebAnim > 0.01) {
+        drawToSpiderwebs(
+          ctx,
+          s.toWebOrigin.x,
+          s.toWebOrigin.y,
+          cfg,
+          s.toWebAnim,
+          timeSec
+        );
+      }
+      if (s.tuCardsAnim > 0.01) {
+        drawTuPlayingCards(
+          ctx,
+          s.tuCardsOrigin.x,
+          s.tuCardsOrigin.y,
+          s.tuCardsList,
+          s.tuCardsBounds,
+          s.tuCardsAnim,
+          timeSec
+        );
+      }
+
+      drawRoomRimsAndPassage(
+        ctx,
+        cfg,
+        door1TargetOpen,
+        s.passageAnim,
+        door2TargetOpen,
+        s.passage2Anim,
+        s.lockedDoor1,
+        s.lockedDoor2,
+        s.passage3Anim,
+        s.lockedDoor3
+      );
+
+      const viewTop = s.cameraY - 160;
+      const viewBot = s.cameraY + VIEW_H + 160;
+      if (cfg.room2Top - 40 <= viewBot && cfg.room2Top + 210 >= viewTop) {
+        drawRoom2GuideSignboard(ctx, cfg, s.hoveredRoom2Signboard, timeSec);
+      }
+      const isTileVisible = (t: LetterTile) =>
+        t.vy - t.z + cfg.tileSize + cfg.tileDepth >= viewTop && t.vy - t.z - 50 <= viewBot;
+
+      for (const g of groups) {
+        if (g.tiles.some(isTileVisible)) {
+          drawWordAuraAndGlow(ctx, g, cfg, timeSec);
+        }
+      }
+
+      if (s.drag) {
+        const dragTile = s.tiles.find((t) => t.id === s.drag?.tileId);
+        drawSnapPreview(ctx, s.drag, cfg, dragTile?.char ?? 'a');
+      }
+
+      const playerTileIds = new Set(playerGroup ? playerGroup.tiles.map((t) => t.id) : []);
+      const quaTileIds = new Set(quaGroups.flatMap((g) => g.tiles.map((t) => t.id)));
+      const atTileIds = new Set(s.atCardTiles.map((t) => t.id));
+      const caTileIds = new Set(s.caTiles.map((t) => t.id));
+      const caSacTileIds = new Set(s.caSacTiles.map((t) => t.id));
+
+      // Pair each attached tone mark (`´`) with its underlying vowel so it docks seamlessly
+      const attachedToneVowelSeed = new Map<string, number>();
+      const toneToHostId = new Map<string, string>();
+      const hostToToneId = new Map<string, string>();
+      const uSacAttachedToneIds = new Set<string>();
+      for (const g of groups) {
+        const tones = g.tiles.filter((t) => isToneChar(t.char));
+        const letters = g.tiles.filter((t) => !isToneChar(t.char));
+        for (const tone of tones) {
+          const host = letters.find(
+            (v) =>
+              isVowelForTone(v.char) &&
+              Math.abs(tone.x - v.x) <= 8 &&
+              Math.abs(v.y - TONE_STACK_OFFSET_Y - tone.y) <= 10
+          );
+          if (host) {
+            attachedToneVowelSeed.set(tone.id, host.seed);
+            toneToHostId.set(tone.id, host.id);
+            hostToToneId.set(host.id, tone.id);
+            if (s.uSacTileIds.has(host.id)) {
+              uSacAttachedToneIds.add(tone.id);
+            }
+          }
+        }
+      }
+
+      const wordTileIds = new Set(
+        groups.filter((g) => g.isWord && g.tiles.length >= 2).flatMap((g) => g.tiles.map((t) => t.id))
+      );
+      const qTileRoom1 = s.tiles.find(
+        (t) =>
+          t.char === 'q' &&
+          !playerTileIds.has(t.id) &&
+          !wordTileIds.has(t.id) &&
+          getTileDragZone(t.y, cfg, t.char) === 'room1'
+      );
+      const cTileRoom2 = s.tiles.find(
+        (t) =>
+          t.char === 'c' &&
+          !playerTileIds.has(t.id) &&
+          !caTileIds.has(t.id) &&
+          !caSacTileIds.has(t.id) &&
+          !(caGroup && caGroup.tiles.some((ct) => ct.id === t.id)) &&
+          !(caSacGroup && caSacGroup.tiles.some((ct) => ct.id === t.id)) &&
+          !(catGroup && catGroup.tiles.some((ct) => ct.id === t.id)) &&
+          !(acGroup && acGroup.tiles.some((at) => at.id === t.id)) &&
+          !(tacGroup && tacGroup.tiles.some((tt) => tt.id === t.id)) &&
+          getTileDragZone(t.y, cfg, t.char) === 'room2'
+      );
+      const qTileRoom3 = s.tiles.find(
+        (t) =>
+          t.char === 'q' &&
+          !playerTileIds.has(t.id) &&
+          !wordTileIds.has(t.id) &&
+          getTileDragZone(t.y, cfg, t.char) === 'room3'
+      );
+
+      const sortedTiles = [...s.tiles].sort((a, b) => {
+        const aDrag = s.drag?.tileId === a.id ? 1 : 0;
+        const bDrag = s.drag?.tileId === b.id ? 1 : 0;
+        if (aDrag !== bDrag) return aDrag - bDrag;
+        return a.vy - b.vy || a.vx - b.vx;
+      });
+
+      if (
+        (s.otRedAnim > 0.015 && s.otFireTiles.length > 0) ||
+        s.otFireParticles.length > 0
+      ) {
+        drawOtFireEffect(
+          ctx,
+          s.otFireTiles,
+          s.otFireParticles,
+          cfg,
+          s.otRedAnim,
+          timeSec,
+          'back'
+        );
+      }
+
+      let otFireCenter: { x: number; y: number } | null = null;
+      if (s.otRedAnim > 0.02 && s.otFireTiles.length > 0) {
+        const baseF = s.otFireTiles.filter((t) => !isToneChar(t.char));
+        const refF = baseF.length > 0 ? baseF : s.otFireTiles;
+        const minFx = Math.min(...refF.map((t) => t.vx));
+        const maxFx = Math.max(...refF.map((t) => t.vx)) + cfg.tileSize;
+        const minFy = Math.min(...refF.map((t) => t.vy - t.z));
+        const maxFy = Math.max(...refF.map((t) => t.vy - t.z + cfg.tileSize));
+        otFireCenter = { x: (minFx + maxFx) / 2, y: (minFy + maxFy) / 2 };
+      }
+
+      const uSacU = s.uSacPair ? s.tiles.find((t) => t.id === s.uSacPair?.uId) : undefined;
+      const uSacTone = s.uSacPair ? s.tiles.find((t) => t.id === s.uSacPair?.toneId) : undefined;
+      const useUnifiedFatUSac =
+        Boolean(uSacU && uSacTone) &&
+        s.uSacFatAnim > 0.02 &&
+        s.drag?.tileId !== uSacU?.id &&
+        s.drag?.tileId !== uSacTone?.id &&
+        Math.abs((uSacU?.vx ?? 0) - (uSacTone?.vx ?? 0)) <= 10 &&
+        Math.abs((uSacU?.vy ?? 0) - TONE_STACK_OFFSET_Y - (uSacTone?.vy ?? 0)) <= 12;
+      const fatUSacHovered =
+        useUnifiedFatUSac &&
+        (s.hoveredTileId === uSacU?.id || s.hoveredTileId === uSacTone?.id);
+
+      const getTileAnimMods = (tile: LetterTile) => {
+        const hostId = toneToHostId.get(tile.id);
+        let tiltAngle = 0;
+        let tiltPivot: { x: number; y: number } | null = null;
+        let droopY = 0;
+        let scaleYMultiplier = 1;
+
+        if (s.oSacTileIds.has(tile.id) && s.oSacTiltAnim > 0.005) {
+          tiltAngle = s.oSacTiltAnim * 0.24;
+          tiltPivot = s.oSacTiltPivot;
+        } else if (s.uaYellowTileIds.has(tile.id) && s.uaAnim > 0.01) {
+          if (tile.char === 'a') {
+            droopY = 6 * s.uaAnim;
+            tiltAngle = 0.095 * s.uaAnim;
+            tiltPivot = {
+              x: tile.vx + cfg.tileSize / 2,
+              y: tile.vy - tile.z + cfg.tileSize + cfg.tileDepth,
+            };
+            scaleYMultiplier = 1 - 0.055 * s.uaAnim;
+          } else {
+            const hostTile = hostId ? s.tiles.find((t) => t.id === hostId) : tile;
+            const ref = hostTile ?? tile;
+            droopY = 4.5 * s.uaAnim;
+            tiltAngle = -0.055 * s.uaAnim;
+            tiltPivot = {
+              x: ref.vx + cfg.tileSize / 2,
+              y: ref.vy - ref.z + cfg.tileSize + cfg.tileDepth,
+            };
+            scaleYMultiplier = 1 - 0.045 * s.uaAnim;
+          }
+        } else if (caTileIds.has(tile.id) && s.caAnim > 0.01) {
+          const idx = s.caTiles.findIndex((t) => t.id === tile.id);
+          const phase = idx >= 0 ? idx : 0;
+          droopY = -Math.abs(Math.sin(timeSec * 6.2 + phase * 1.1)) * 7 * s.caAnim;
+          tiltAngle = Math.sin(timeSec * 6.2 + phase * 1.4) * 0.1 * s.caAnim;
+          tiltPivot = {
+            x: tile.vx + cfg.tileSize / 2,
+            y: tile.vy - tile.z + cfg.tileSize + cfg.tileDepth,
+          };
+          scaleYMultiplier = 1 + Math.sin(timeSec * 12.4 + phase) * 0.045 * s.caAnim;
+        }
+        return { tiltAngle, tiltPivot, droopY, scaleYMultiplier };
+      };
+
+      // Pass 1: all ground shadows behind all tiles so enlarged words like "quá" never get covered
+      for (const tile of sortedTiles) {
+        if (!isTileVisible(tile)) continue;
+        if (useUnifiedFatUSac && uSacU && tile.id === uSacU.id) {
+          drawFatUSacGroupShadow(ctx, uSacU, cfg, s.uSacFatAnim, fatUSacHovered);
+          continue;
+        }
+        if (useUnifiedFatUSac && uSacTone && tile.id === uSacTone.id) {
+          continue;
+        }
+
+        const isDragging = s.drag?.tileId === tile.id;
+        const hostId = toneToHostId.get(tile.id);
+        const attachedToneId = hostToToneId.get(tile.id);
+        const isHovered =
+          s.hoveredTileId === tile.id ||
+          (hostId !== undefined && s.hoveredTileId === hostId) ||
+          (attachedToneId !== undefined && s.hoveredTileId === attachedToneId);
+        const fatProgress = s.uSacTileIds.has(tile.id) ? s.uSacFatAnim : 0;
+        const fatOffsetY = uSacAttachedToneIds.has(tile.id) ? -8.5 * s.uSacFatAnim : 0;
+        const scaleMultiplier = s.quaSacTileIds.has(tile.id)
+          ? s.quaSacScale
+          : s.utScaleTileIds.has(tile.id)
+            ? s.utScale
+            : 1;
+        const scalePivot = s.quaSacTileIds.has(tile.id)
+          ? s.quaSacPivot
+          : s.utScaleTileIds.has(tile.id)
+            ? s.utScalePivot
+            : null;
+        const cardFade = atTileIds.has(tile.id)
+          ? s.atCardAnim
+          : caSacTileIds.has(tile.id)
+            ? s.caSacAnim
+            : 0;
+        const isAttachedTone = !isDragging && attachedToneVowelSeed.has(tile.id);
+        const { tiltAngle, droopY } = getTileAnimMods(tile);
+
+        draw25DTileShadow(ctx, tile, cfg, {
+          isHovered,
+          isDragging,
+          isAttachedTone,
+          fatProgress,
+          fatOffsetY,
+          scaleMultiplier,
+          scalePivot,
+          tiltAngle,
+          droopY,
+          cardFade,
+        });
+      }
+
+      // Outer contour border wrapping around all formed words
+      for (const g of groups) {
+        if (!g.isWord || g.tiles.length < 2) continue;
+        if (!g.tiles.some(isTileVisible)) continue;
+        if (g.isCaSac && s.caSacAnim > 0.25) {
+          continue;
+        }
+        const outlineStroke =
+          g.isOt && s.otRedAnim > 0.05
+            ? 'rgba(217, 56, 15, 0.72)'
+            : g.isAu && s.auRedTimer > 0
+              ? 'rgba(220, 38, 38, 0.72)'
+              : g.isUa && s.uaYellowAnim > 0.05
+                ? 'rgba(161, 98, 7, 0.72)'
+                : g.isFirstPerson
+                  ? 'rgba(38, 24, 16, 0.78)'
+                  : 'rgba(38, 24, 16, 0.58)';
+
+        drawWordOutline(ctx, g, cfg, {
+          time: timeSec,
+          scaleMultiplier: g.isQuaSac ? s.quaSacScale : g.isUt ? s.utScale : 1,
+          scalePivot: g.isQuaSac ? s.quaSacPivot : g.isUt ? s.utScalePivot : null,
+          tiltAngle: g.isOSac && s.oSacTiltAnim > 0.005 ? s.oSacTiltAnim * 0.24 : 0,
+          tiltPivot: g.isOSac && s.oSacTiltAnim > 0.005 ? s.oSacTiltPivot : null,
+          fatProgress: g.isUSac ? s.uSacFatAnim : 0,
+          droopOffset: g.isUa ? 5 * s.uaAnim : 0,
+          cardFade: g.isAt ? s.atCardAnim : 0,
+          strokeColor: outlineStroke,
+        });
+      }
+
+      // Pass 2: all 2.5D tile bodies on top of ground shadows
+      for (const tile of sortedTiles) {
+        if (!isTileVisible(tile)) continue;
+        let tileScorch = 0;
+        let scorchDirX = 0;
+        let scorchDirY = 0;
+        if (otFireCenter && !s.otRedTileIds.has(tile.id)) {
+          const tCx = tile.vx + cfg.tileSize / 2;
+          const tCy = tile.vy - tile.z + getTileTopHeight(tile.char, cfg) / 2;
+          const dx = otFireCenter.x - tCx;
+          const dy = otFireCenter.y - tCy;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 195) {
+            tileScorch = s.otRedAnim * Math.pow(1 - dist / 195, 1.3);
+            scorchDirX = dx;
+            scorchDirY = dy;
+          }
+        }
+
+        if (useUnifiedFatUSac && uSacU && uSacTone && tile.id === uSacU.id) {
+          const uTv = tileVelRef.current.get(uSacU.id);
+          const uRelVx = (uTv?.vx ?? 0) - camBlurStateRef.current.vx;
+          const uRelVy = (uTv?.vy ?? 0) - camBlurStateRef.current.vy;
+          const uBlur = uTv?.blur ?? 0;
+          const uCx = uSacU.vx + cfg.tileSize / 2;
+          const uCy = uSacU.vy - uSacU.z + getTileTotalHeight(uSacU.char, cfg) / 2;
+          drawWithDirectionalBlur(ctx, uCx, uCy, uRelVx, uRelVy, uBlur, scale * dpr, (targetCtx) => {
+            drawFatUSacGroup(
+              targetCtx,
+              uSacU,
+              uSacTone,
+              cfg,
+              s.uSacFatAnim,
+              fatUSacHovered,
+              tileScorch,
+              scorchDirX,
+              scorchDirY
+            );
+          });
+          continue;
+        }
+        if (useUnifiedFatUSac && uSacTone && tile.id === uSacTone.id) {
+          continue;
+        }
+
+        const isDragging = s.drag?.tileId === tile.id;
+        const hostId = toneToHostId.get(tile.id);
+        const attachedToneId = hostToToneId.get(tile.id);
+        const isHovered =
+          s.hoveredTileId === tile.id ||
+          (hostId !== undefined && s.hoveredTileId === hostId) ||
+          (attachedToneId !== undefined && s.hoveredTileId === attachedToneId);
+        const isReplaceTarget =
+          s.drag?.snap?.kind === 'replace' && s.drag.snap.targetTileId === tile.id;
+        const isInsertTarget =
+          s.drag?.snap?.kind === 'insert' &&
+          (s.drag.snap.insertAfterId === tile.id || s.drag.snap.insertBeforeId === tile.id);
+        const auRedIntensity =
+          s.auRedTileIds.has(tile.id) && s.auRedTimer > 0
+            ? Math.min(1, s.auRedTimer / 1.0)
+            : 0;
+        const otRedIntensity = s.otRedTileIds.has(tile.id) ? s.otRedAnim : 0;
+        const uaYellowIntensity = s.uaYellowTileIds.has(tile.id) ? s.uaYellowAnim : 0;
+        const fatProgress = s.uSacTileIds.has(tile.id) ? s.uSacFatAnim : 0;
+        const fatOffsetY = uSacAttachedToneIds.has(tile.id) ? -8.5 * s.uSacFatAnim : 0;
+        const scaleMultiplier = s.quaSacTileIds.has(tile.id)
+          ? s.quaSacScale
+          : s.utScaleTileIds.has(tile.id)
+            ? s.utScale
+            : 1;
+        const scalePivot = s.quaSacTileIds.has(tile.id)
+          ? s.quaSacPivot
+          : s.utScaleTileIds.has(tile.id)
+            ? s.utScalePivot
+            : null;
+        const cardFade = atTileIds.has(tile.id)
+          ? s.atCardAnim
+          : caSacTileIds.has(tile.id)
+            ? s.caSacAnim
+            : 0;
+        const isAttachedTone = !isDragging && attachedToneVowelSeed.has(tile.id);
+        const { tiltAngle, tiltPivot, droopY, scaleYMultiplier } = getTileAnimMods(tile);
+        const tileTv = tileVelRef.current.get(tile.id);
+        const tileRelVx = (tileTv?.vx ?? 0) - camBlurStateRef.current.vx;
+        const tileRelVy = (tileTv?.vy ?? 0) - camBlurStateRef.current.vy;
+        const tileBlur = tileTv?.blur ?? 0;
+        const tileCenterX = tile.vx + cfg.tileSize / 2;
+        const tileCenterY = tile.vy - tile.z + getTileTotalHeight(tile.char, cfg) / 2;
+
+        drawWithDirectionalBlur(
+          ctx,
+          tileCenterX,
+          tileCenterY,
+          tileRelVx,
+          tileRelVy,
+          tileBlur,
+          scale * dpr,
+          (targetCtx) => {
+            draw25DTile(targetCtx, tile, cfg, {
+              isTaCharacter: playerTileIds.has(tile.id),
+              isHovered,
+              isDragging,
+              isReplaceTarget,
+              isInsertTarget,
+              isQuaGlow: !isDragging && quaTileIds.has(tile.id),
+              isAttachedTone,
+              skipShadow: true,
+              glowPhaseSeed: attachedToneVowelSeed.get(tile.id),
+              auRedIntensity,
+              otRedIntensity,
+              uaYellowIntensity,
+              fatProgress,
+              fatOffsetY,
+              scaleMultiplier,
+              scalePivot,
+              tiltAngle,
+              tiltPivot,
+              droopY,
+              scaleYMultiplier,
+              cardFade,
+              scorchIntensity: tileScorch,
+              scorchDirX,
+              scorchDirY,
+              time: timeSec,
+            });
+          }
+        );
+      }
+
+      if (
+        (s.otRedAnim > 0.015 && s.otFireTiles.length > 0) ||
+        s.otFireParticles.length > 0
+      ) {
+        drawOtFireEffect(
+          ctx,
+          s.otFireTiles,
+          s.otFireParticles,
+          cfg,
+          s.otRedAnim,
+          timeSec,
+          'front'
+        );
+      }
+
+      if (s.atCardAnim > 0.02 && s.atCardTiles.length > 0) {
+        drawAtAceOfSpades(ctx, s.atCardTiles, cfg, s.atCardAnim, timeSec);
+      }
+
+      if (s.acAnim > 0.02 && s.acTiles.length > 0) {
+        drawAcDevilHorns(ctx, s.acTiles, cfg, s.acAnim, timeSec);
+      }
+
+      if (s.caAnim > 0.02 && s.caTiles.length > 0) {
+        drawCaSingingNotes(ctx, s.caTiles, cfg, s.caAnim, timeSec);
+      }
+
+      if (s.caSacAnim > 0.02 && s.caSacTiles.length > 0) {
+        drawCaSacFriedFish(ctx, s.caSacTiles, cfg, s.caSacAnim, s.caSacFishHovered, timeSec);
+      }
+
+      if (s.catGrains.length > 0) {
+        drawCatSandGrains(ctx, s.catGrains, s.sandSorted);
+      }
+
+      if (s.tuaSacDrops.length > 0) {
+        const waterZoneRects: Partial<Record<string, { minX: number; maxX: number; floorY: number }>> = {};
+        for (const z of SAND_ZONE_LIST) {
+          const pb = getParticleRoomBounds(z, cfg);
+          waterZoneRects[z] = { minX: pb.minX, maxX: pb.maxX, floorY: pb.floorY };
+        }
+        drawTuaSacWaterDrops(ctx, s.tuaSacDrops, timeSec, waterZoneRects);
+      }
+
+      if (s.floorCandy) {
+        drawFloorCandy(
+          ctx,
+          s.floorCandy.x,
+          s.floorCandy.y,
+          s.floorCandy.popAnim,
+          s.floorCandy.hovered,
+          timeSec
+        );
+      }
+
+      if (
+        s.currentRoom === 1 &&
+        qTileRoom1 &&
+        !hasRoom1Qua &&
+        !s.hasCreatedRoom1Qua &&
+        isTileVisible(qTileRoom1)
+      ) {
+        drawQLetterCaption(ctx, qTileRoom1, cfg, s.drag?.tileId === qTileRoom1.id);
+      }
+
+      const minBubbleTopY = s.cameraY + 12;
+      beginSpeechBubbleFrame();
+      if (!s.tacCutscene) {
+        // Draw player ("ta" / first-person) bubble first so it anchors cleanly at its natural height above the player
+        if (
+          nonTaFirstPerson &&
+          s.firstPersonNoticeAnim > 0.02 &&
+          s.firstPersonNoticeWord === nonTaFirstPerson.text
+        ) {
+          drawSpeechBubble(
+            ctx,
+            nonTaFirstPerson.tiles,
+            cfg,
+            'các từ dùng để chỉ ngôi thứ nhất (ví dụ như "ta", "tôi", "tao", "tớ",...) có thể trở thành người chơi!',
+            s.firstPersonNoticeAnim,
+            timeSec,
+            minBubbleTopY
+          );
+        } else if (playerGroup && s.taHintAnim > 0.02) {
+          drawSpeechBubble(
+            ctx,
+            playerGroup.tiles,
+            cfg,
+            'tôi là nhân vật mà bạn sẽ di chuyển, hãy nhấn chuột về bất kỳ phương nào, tôi sẽ đi về phương ấy.',
+            s.taHintAnim,
+            timeSec,
+            minBubbleTopY
+          );
+        }
+
+        if (qTileRoom1 && !hasRoom1Qua && !s.hasCreatedRoom1Qua) {
+          drawSpeechBubble(
+            ctx,
+            [qTileRoom1],
+            cfg,
+            'ghép thành chữ **"qua"** để qua màn!',
+            1.0,
+            timeSec,
+            minBubbleTopY
+          );
+        }
+
+        if (cTileRoom2 && s.currentRoom === 2 && !s.hasCompletedTac) {
+          drawSpeechBubble(
+            ctx,
+            [cTileRoom2],
+            cfg,
+            'ghép lại thành chữ **"tác"**',
+            1.0,
+            timeSec,
+            minBubbleTopY
+          );
+        }
+
+        const tTileForSplitHint =
+          s.taSplitHintAnim > 0.02 ? s.tiles.find((t) => t.char === 't') ?? null : null;
+        if (tTileForSplitHint && s.taSplitHintAnim > 0.02) {
+          drawSpeechBubble(
+            ctx,
+            [tTileForSplitHint],
+            cfg,
+            'cần phải ghép lại thành từ "ta" thì mới có thể di chuyển',
+            s.taSplitHintAnim,
+            timeSec,
+            minBubbleTopY
+          );
+        }
+
+        if (looseRoom1A && s.room1NoPlayerHintAnim > 0.02) {
+          drawSpeechBubble(
+            ctx,
+            [looseRoom1A],
+            cfg,
+            'để qua màn, cần di chuyển nhân vật ngôi thứ nhất (ví dụ như "ta", "tôi", "tao", "tớ",...) ra cửa qua màn!',
+            s.room1NoPlayerHintAnim,
+            timeSec,
+            minBubbleTopY
+          );
+        }
+
+        if (qTileRoom3 && q3Eligible && s.q3HintPhase === 'asking' && s.q3PromptAnim > 0.02) {
+          const rects = drawHintAskBubble(
+            ctx,
+            qTileRoom3,
+            cfg,
+            'bạn có cần **mẹo** không?',
+            s.q3PromptAnim,
+            s.hoveredQ3Choice,
+            timeSec,
+            minBubbleTopY
+          );
+          if (rects) {
+            s.q3YesRect = rects.yesRect;
+            s.q3NoRect = rects.noRect;
+          }
+        } else {
+          s.q3YesRect = null;
+          s.q3NoRect = null;
+        }
+
+        if (qTileRoom3 && q3Eligible && s.q3HintPhase === 'showing' && s.q3HintAnim > 0.02) {
+          drawSpeechBubble(
+            ctx,
+            [qTileRoom3],
+            cfg,
+            '**mẹo:** ghép thành từ **"tớ"**, còn chữ a thì ghép vào **"qu"** để có **"qua"**!',
+            s.q3HintAnim,
+            timeSec,
+            minBubbleTopY
+          );
+        }
+
+        if (!s.hasCompletedTac && s.acAnim > 0.02 && s.acTiles.length > 0) {
+          const baseAcSpot = s.acTiles.filter((t) => !isToneChar(t.char));
+          const refAcSpot = baseAcSpot.length > 0 ? baseAcSpot : s.acTiles;
+          const acSpotX =
+            (Math.min(...refAcSpot.map((t) => t.vx)) +
+              Math.max(...refAcSpot.map((t) => t.vx)) +
+              cfg.tileSize) /
+            2;
+          const acSpotY = refAcSpot[0].vy - refAcSpot[0].z + cfg.tileSize / 2 - 4;
+          drawSpotlightOverlay(
+            ctx,
+            cfg.worldWidth,
+            s.cameraY,
+            VIEW_H,
+            acSpotX,
+            acSpotY,
+            138,
+            s.acAnim * 0.92,
+            timeSec,
+            {
+              left: s.cameraX - offsetX / scale - 24,
+              top: s.cameraY - offsetY / scale - 24,
+              width: canvas.width / (scale * dpr) + 48,
+              height: canvas.height / (scale * dpr) + 48,
+            }
+          );
+        }
+
+        if (acGroup && s.acAnim > 0.02) {
+          const acLine = AC_DIALOGUE_LINES[Math.min(AC_DIALOGUE_LINES.length - 1, s.acStep)];
+          const acRects = drawPagedDialogueBubble(
+            ctx,
+            acGroup.tiles,
+            cfg,
+            acLine,
+            s.acStep,
+            AC_DIALOGUE_LINES.length,
+            s.acAnim,
+            s.hoveredAcArrow,
+            timeSec,
+            false,
+            minBubbleTopY
+          );
+          s.acPrevRect = acRects?.prevRect ?? null;
+          s.acNextRect = acRects?.nextRect ?? null;
+        } else {
+          s.acPrevRect = null;
+          s.acNextRect = null;
+        }
+      } else {
+        s.q3YesRect = null;
+        s.q3NoRect = null;
+        s.acPrevRect = null;
+        s.acNextRect = null;
+      }
+
+      if (tauGroup && s.tauAnim > 0.02) {
+        drawSpeechBubble(ctx, tauGroup.tiles, cfg, 'mi làm chi rứa?', s.tauAnim, timeSec, minBubbleTopY);
+      }
+
+      if (auGroup && s.auAnim > 0.02) {
+        drawSpeechBubble(ctx, auGroup.tiles, cfg, 'đỏ au', s.auAnim, timeSec, minBubbleTopY);
+      }
+
+      if (tuGroup && s.tuAnim > 0.02) {
+        drawSpeechBubble(
+          ctx,
+          tuGroup.tiles,
+          cfg,
+          'đã đi tu là không có gái gú vợ chồng gì hết!',
+          s.tuAnim,
+          timeSec,
+          minBubbleTopY
+        );
+      }
+
+      if (aSacGroup && s.aSacAnim > 0.02) {
+        drawSpeechBubble(ctx, aSacGroup.tiles, cfg, 'á!!!', s.aSacAnim, timeSec, minBubbleTopY);
+      }
+
+      if (oSacGroup && s.oSacAnim > 0.02) {
+        drawSpeechBubble(ctx, oSacGroup.tiles, cfg, 'ớ?', s.oSacAnim, timeSec, minBubbleTopY);
+      }
+
+      if (taSacGroup && s.taSacAnim > 0.02) {
+        drawSpeechBubble(ctx, taSacGroup.tiles, cfg, 'tá = 12', s.taSacAnim, timeSec, minBubbleTopY);
+      }
+
+      if (otGroup && s.otAnim > 0.02) {
+        drawSpeechBubble(
+          ctx,
+          otGroup.tiles,
+          cfg,
+          'quả gì mà cay cay thế xin thưa rằng quả: ',
+          s.otAnim,
+          timeSec,
+          minBubbleTopY
+        );
+      }
+
+      if (uaGroup && s.uaAnim > 0.02) {
+        drawSpeechBubble(ctx, uaGroup.tiles, cfg, '🥀', s.uaAnim, timeSec, minBubbleTopY);
+      }
+
+      if (s.quatBubbles.length > 0) {
+        drawQuatShoutBubbles(
+          ctx,
+          s.quatBubbles,
+          s.quatAnchor.x,
+          s.quatAnchor.y,
+          cfg.worldWidth,
+          timeSec
+        );
+      }
+
+      if (s.tacCutscene) {
+        drawSpotlightOverlay(
+          ctx,
+          cfg.worldWidth,
+          s.cameraY,
+          VIEW_H,
+          s.tacCutscene.spotX,
+          s.tacCutscene.spotY,
+          s.tacCutscene.spotRadius,
+          s.tacCutscene.dimAnim,
+          timeSec,
+          {
+            left: s.cameraX - offsetX / scale - 24,
+            top: s.cameraY - offsetY / scale - 24,
+            width: canvas.width / (scale * dpr) + 48,
+            height: canvas.height / (scale * dpr) + 48,
+          }
+        );
+        const tacTilesForBubble = s.tacCutscene.tileIds
+          .map((id) => s.tiles.find((t) => t.id === id))
+          .filter((t): t is LetterTile => Boolean(t));
+        const tacLine =
+          TAC_DIALOGUE_LINES[Math.min(TAC_DIALOGUE_LINES.length - 1, s.tacCutscene.step)];
+        const tacRects = drawPagedDialogueBubble(
+          ctx,
+          tacTilesForBubble,
+          cfg,
+          tacLine,
+          s.tacCutscene.step,
+          TAC_DIALOGUE_LINES.length,
+          Math.min(1, s.tacCutscene.dimAnim * 1.4),
+          s.tacCutscene.hoveredArrow,
+          timeSec,
+          true,
+          minBubbleTopY
+        );
+        s.tacCutscene.prevRect = tacRects?.prevRect ?? null;
+        s.tacCutscene.nextRect = tacRects?.nextRect ?? null;
+      }
+
+      if (s.quoSwipe) {
+        drawQuoShadowSwipe(
+          ctx,
+          VIEW_W,
+          VIEW_H,
+          s.cameraY,
+          s.quoSwipe.elapsed / s.quoSwipe.duration
+        );
+      }
+
+      if (s.rewind) {
+        ctx.setTransform(scale * dpr, 0, 0, scale * dpr, offsetX * dpr, offsetY * dpr);
+        const inSlowMo = s.rewind.elapsed < s.rewind.slowMoDur;
+        const phase = inSlowMo ? 'slowmo' : 'rewind';
+        const prog = inSlowMo
+          ? s.rewind.elapsed / s.rewind.slowMoDur
+          : (s.rewind.elapsed - s.rewind.slowMoDur) / s.rewind.rewindDur;
+        drawRewindOverlay(ctx, VIEW_W, VIEW_H, phase, Math.min(1, prog), timeSec);
+      }
+
+      if (s.introFade > 0.005) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = `rgba(255, 254, 248, ${s.introFade})`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      ctx.restore();
+      didCtxSave = false;
+      } catch (err) {
+        if (didCtxSave) {
+          try {
+            ctx.restore();
+          } catch {
+            // ignore restore error
+          }
+        }
+        console.error(err);
+      } finally {
+        animId = requestAnimationFrame(step);
+      }
+    };
+
+    animId = requestAnimationFrame(step);
+    return () => {
+      resizeRef.current = null;
+      ro?.disconnect();
+      cancelAnimationFrame(animId);
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('blur', clearInputLocks);
+      window.removeEventListener('pointerdown', handleWindowPointerDown, true);
+      window.removeEventListener('pointerup', handleWindowPointerEnd, true);
+      window.removeEventListener('pointercancel', handleWindowPointerEnd, true);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [showBanner]);
+
+  const toWorld = (clientX: number, clientY: number, pointerType?: string) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { wx: 0, wy: 0 };
+    const resolved = resolvePointerClientCoords(pointerType, clientX, clientY);
+    const local = clientToElementLocal(canvas, resolved.clientX, resolved.clientY);
+    const { scale, offsetX, offsetY } = stateRef.current.viewTransform;
+    return {
+      wx: (local.x - offsetX) / scale + stateRef.current.cameraX,
+      wy: (local.y - offsetY) / scale + stateRef.current.cameraY,
+    };
+  };
+
+  const inChoiceRect = (r: HintChoiceRect | null, wx: number, wy: number) =>
+    Boolean(r && wx >= r.x - 2 && wx <= r.x + r.w + 2 && wy >= r.y - 2 && wy <= r.y + r.h + 2);
+
+  const isZoneInCurrentRoom = (zone: DragZone): boolean => {
+    const s = stateRef.current;
+    if (s.currentRoom === 1) return zone === 'room1' || (!s.lockedDoor1 && zone === 'hallway');
+    if (s.currentRoom === 2) {
+      return zone === 'room2' || zone === 'hallway' || (!s.lockedDoor2 && zone === 'hallway2');
+    }
+    if (s.currentRoom === 3) {
+      return zone === 'room3' || zone === 'hallway2' || (!s.lockedDoor3 && zone === 'hallway3');
+    }
+    return zone === 'room4' || zone === 'hallway3';
+  };
+
+  const isPointInCurrentRoom = (wy: number): boolean => {
+    const s = stateRef.current;
+    const cfg = WORLD_CONFIG;
+    if (s.currentRoom === 1) {
+      const maxY = s.lockedDoor1 ? cfg.room1Bottom : cfg.room2Top;
+      return wy >= cfg.room1Top && wy <= maxY;
+    }
+    if (s.currentRoom === 2) {
+      const minY = s.lockedDoor1 ? cfg.room1Bottom + 10 : cfg.room1Bottom;
+      const maxY = s.lockedDoor2 ? cfg.room2Bottom : cfg.room3Top;
+      return wy >= minY && wy <= maxY;
+    }
+    if (s.currentRoom === 3) {
+      const minY = s.lockedDoor2 ? cfg.room2Bottom + 10 : cfg.room2Bottom;
+      const maxY = s.lockedDoor3 ? cfg.room3Bottom : cfg.room4Top;
+      return wy >= minY && wy <= maxY;
+    }
+    const minY = s.lockedDoor3 ? cfg.room3Bottom + 10 : cfg.room3Bottom;
+    return wy >= minY && wy <= cfg.room4Bottom;
+  };
+
+  const isOverCaSacFish = (wx: number, wy: number): boolean => {
+    const s = stateRef.current;
+    if (s.caSacAnim <= 0.45 || s.caSacTiles.length === 0) return false;
+    const fishZone = getTileDragZone(s.caSacTiles[0].y, WORLD_CONFIG, s.caSacTiles[0].char);
+    if (!isZoneInCurrentRoom(fishZone)) return false;
+    const baseFish = s.caSacTiles.filter((t) => !isToneChar(t.char));
+    const refFish = baseFish.length > 0 ? baseFish : s.caSacTiles;
+    const fCx =
+      (Math.min(...refFish.map((t) => t.vx)) +
+        Math.max(...refFish.map((t) => t.vx)) +
+        WORLD_CONFIG.tileSize) /
+      2;
+    const fCy =
+      (Math.min(...refFish.map((t) => t.vy)) +
+        Math.max(...refFish.map((t) => t.vy)) +
+        WORLD_CONFIG.tileSize +
+        WORLD_CONFIG.tileDepth) /
+      2;
+    return Math.hypot((wx - fCx) / 72, (wy - (fCy + 4)) / 44) <= 1.05;
+  };
+
+  const collectCaSacFish = () => {
+    const s = stateRef.current;
+    if (s.caSacTiles.length === 0) return;
+    const cfg = WORLD_CONFIG;
+    const refTile = s.caSacTiles[0];
+    const zone = getTileDragZone(refTile.y, cfg, refTile.char);
+    const sortedFish = [...s.caSacTiles].sort((a, b) => a.x - b.x);
+    const offsets = [
+      { dx: -44, dy: -16, vx: -58, vy: -32 },
+      { dx: 36, dy: 24, vx: 55, vy: 28 },
+      { dx: 8, dy: -52, vx: 22, vy: -52 },
+    ];
+    sortedFish.forEach((ft, idx) => {
+      const off = offsets[idx % offsets.length];
+      const bTile = getZoneBounds(zone, cfg, ft.char);
+      ft.x = Math.max(bTile.minX, Math.min(bTile.maxX, ft.x + off.dx));
+      ft.y = Math.max(bTile.minY, Math.min(bTile.maxY, ft.y + off.dy));
+      ft.flyVx = off.vx;
+      ft.flyVy = off.vy;
+      ft.z = 11;
+    });
+    s.caSacAnim = 0;
+    s.caSacTimer = 0;
+    s.caSacTiles = [];
+    s.caSacFishHovered = false;
+    s.drag = null;
+    s.wasAnyTileMoving = true;
+    soundFX.playFishCollect();
+    triggerAchievement('có con cá chiên');
+    onSaveProgressRef.current({
+      currentRoom: s.currentRoom,
+      tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+      hasSteeredTa: s.hasSteeredTa,
+      hasCompletedTac: s.hasCompletedTac,
+      hasSeenAc: s.hasSeenAc,
+    });
+  };
+
+  const collectFloorCandy = () => {
+    const s = stateRef.current;
+    if (!s.floorCandy) return;
+    s.floorCandy = null;
+    soundFX.playCandyCollect();
+    triggerAchievement('viên cẹo của ác nhân!');
+  };
+
+  const stirSandAt = (wx: number, wy: number, moveVx: number, moveVy: number, burst = false) => {
+    const s = stateRef.current;
+    if (s.catGrains.length === 0 || !isPointInCurrentRoom(wy)) return false;
+    const radius = burst ? 24 : 38;
+    let touched = 0;
+
+    for (const g of s.catGrains) {
+      if (!isZoneInCurrentRoom(g.zone)) continue;
+      const dx = g.x - wx;
+      const dy = g.y - wy;
+      const d = Math.hypot(dx, dy);
+      if (d <= radius) {
+        touched++;
+        const falloff = 1 - d / radius;
+        const inv = d > 1 ? 1 / d : 1;
+        const radialPush = (burst ? 165 : 85) * falloff;
+        g.settled = false;
+        g.vx += moveVx * 0.26 * falloff + dx * inv * radialPush + (Math.random() - 0.5) * 75;
+        g.vy -= (burst ? 185 : 105) * (0.45 + 0.65 * falloff) + Math.random() * 95;
+      }
+    }
+
+    if (touched === 0) return false;
+    s.sandActive = true;
+    s.sandSorted = false;
+
+    const now = performance.now();
+    if (now - s.lastSandSoundAt > 90) {
+      s.lastSandSoundAt = now;
+      soundFX.playSandRustle();
+    }
+    return true;
+  };
+
+  const stirWaterAt = (wx: number, wy: number, moveVx: number, moveVy: number, burst = false) => {
+    const s = stateRef.current;
+    if (s.tuaSacDrops.length === 0 || !isPointInCurrentRoom(wy)) return false;
+    const radius = burst ? 30 : 44;
+    let touched = 0;
+
+    for (const d of s.tuaSacDrops) {
+      if (!isZoneInCurrentRoom(d.zone)) continue;
+      const dx = d.x - wx;
+      const dy = d.y - wy;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= radius) {
+        touched++;
+        const falloff = 1 - dist / radius;
+        const inv = dist > 1 ? 1 / dist : 1;
+        const radialPush = (burst ? 210 : 120) * falloff;
+        d.settled = false;
+        d.vx += moveVx * 0.34 * falloff + dx * inv * radialPush + (Math.random() - 0.5) * 95;
+        d.vy -= (burst ? 225 : 135) * (0.45 + 0.65 * falloff) + Math.random() * 115;
+      }
+    }
+
+    if (touched === 0) return false;
+    s.waterActive = true;
+    s.waterSorted = false;
+
+    const now = performance.now();
+    if (now - s.lastWaterSoundAt > 120) {
+      s.lastWaterSoundAt = now;
+      soundFX.playWaterSplash(burst ? 0.85 : 0.45);
+    }
+    return true;
+  };
+
+  const completeTacCutscene = () => {
+    const s = stateRef.current;
+    const cut = s.tacCutscene;
+    if (!cut) return;
+    const cfg = WORLD_CONFIG;
+
+    s.tacCutscene = null;
+    s.hasCompletedTac = true;
+    s.drag = null;
+    s.floorSteering = false;
+    s.velX = 0;
+    s.velY = 0;
+
+    const tTile = s.tiles.find((t) => t.id === cut.tId);
+    const aTile = s.tiles.find((t) => t.id === cut.aId);
+    const cTile = s.tiles.find((t) => t.id === cut.cId);
+    const toneTile = s.tiles.find((t) => t.id === cut.toneId);
+
+    if (tTile && aTile) {
+      tTile.flyVx = 0;
+      tTile.flyVy = 0;
+      aTile.flyVx = 0;
+      aTile.flyVy = 0;
+      // Keep "ta" snapped cleanly together after "c" and "´" launch out
+      aTile.x = tTile.x + cfg.tileStep;
+      aTile.y = tTile.y;
+
+      const zone = getTileDragZone(aTile.y, cfg, aTile.char);
+      const immune: string[] = [];
+
+      if (cTile) {
+        const cb = getZoneBounds(zone, cfg, cTile.char);
+        const launchRight = aTile.x + cfg.tileSize * 2 + 28 <= cb.maxX + cfg.tileSize;
+        if (launchRight) {
+          cTile.x = Math.min(cb.maxX, aTile.x + cfg.tileSize + 24);
+          cTile.y = Math.max(cb.minY, Math.min(cb.maxY, aTile.y));
+          cTile.flyVx = 310;
+          cTile.flyVy = aTile.y > (cfg.room2Top + cfg.room2Bottom) / 2 ? -155 : 155;
+        } else {
+          cTile.x = Math.max(cb.minX, tTile.x - cfg.tileSize - 24);
+          cTile.y = Math.max(cb.minY, Math.min(cb.maxY, tTile.y));
+          cTile.flyVx = -310;
+          cTile.flyVy = aTile.y > (cfg.room2Top + cfg.room2Bottom) / 2 ? -155 : 155;
+        }
+        cTile.z = 12;
+        immune.push(cTile.id);
+      }
+
+      if (toneTile) {
+        const tb = getZoneBounds(zone, cfg, toneTile.char);
+        const goUp = aTile.y - 46 >= tb.minY;
+        toneTile.x = Math.max(tb.minX, Math.min(tb.maxX, aTile.x + 14));
+        toneTile.y = goUp
+          ? Math.max(tb.minY, aTile.y - 46)
+          : Math.min(tb.maxY, aTile.y + cfg.tileSize + 18);
+        toneTile.flyVx = 175;
+        toneTile.flyVy = goUp ? -260 : 260;
+        toneTile.z = 14;
+        immune.push(toneTile.id);
+      }
+
+      s.tacEjectImmuneIds = new Set(immune);
+      s.tacEjectImmuneTimer = 0.85;
+      s.wasAnyTileMoving = immune.length > 0;
+
+      if (
+        cut.spawnCandyAfter &&
+        !s.floorCandy &&
+        !savedProgressRef.current.achievements?.includes('viên cẹo của ác nhân!')
+      ) {
+        const zb = getZoneBounds(zone, cfg, 'a');
+        const taCx = (tTile.x + aTile.x + cfg.tileSize) / 2;
+        const cy = aTile.y + cfg.tileSize + 64;
+        s.floorCandy = {
+          x: Math.max(zb.minX + 26, Math.min(zb.maxX - 26, taCx)),
+          y:
+            cy > zb.maxY - 24
+              ? Math.max(zb.minY + 34, aTile.y - 54)
+              : Math.min(zb.maxY - 12, cy),
+          popAnim: 0.05,
+          hovered: false,
+        };
+      }
+    }
+
+    soundFX.playPopBig();
+    soundFX.playSecretOpen();
+    onSaveProgressRef.current({
+      currentRoom: s.currentRoom,
+      tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+      hasSteeredTa: s.hasSteeredTa,
+      hasCompletedTac: true,
+      hasSeenAc: s.hasSeenAc,
+    });
+  };
+
+  const hitTestTile = (wx: number, wy: number): LetterTile | null => {
+    const s = stateRef.current;
+    const { tiles } = s;
+    const { tileSize } = WORLD_CONFIG;
+    const ordered = [...tiles].sort((a, b) => b.vy - a.vy || b.vx - a.vx);
+    for (const t of ordered) {
+      if (!isZoneInCurrentRoom(getTileDragZone(t.y, WORLD_CONFIG, t.char))) continue;
+      const fat = s.uSacTileIds.has(t.id) ? s.uSacFatAnim : 0;
+      const extraW = (tileSize * fat * 0.48) / 2;
+      const extraH = (getTileTopHeight(t.char, WORLD_CONFIG) * fat * 0.25) / 2;
+      const totalH = getTileTotalHeight(t.char, WORLD_CONFIG);
+      const maxHitY = t.vy - t.z + totalH + 4 + extraH;
+      if (
+        wx >= t.vx - 4 - extraW &&
+        wx <= t.vx + tileSize + 4 + extraW &&
+        wy >= t.vy - t.z - 4 - extraH &&
+        wy <= maxHitY
+      ) {
+        return t;
+      }
+    }
+    return null;
+  };
+
+  const syncTacCutsceneHover = (wx: number, wy: number) => {
+    const s = stateRef.current;
+    if (!s.tacCutscene) return;
+    s.hoveredTileId = null;
+    s.tacCutscene.hoveredArrow = inChoiceRect(s.tacCutscene.prevRect, wx, wy)
+      ? s.tacCutscene.step > 0
+        ? 'prev'
+        : null
+      : inChoiceRect(s.tacCutscene.nextRect, wx, wy)
+        ? 'next'
+        : null;
+  };
+
+  const syncDraggedTileToWorld = (wx: number, wy: number) => {
+    const s = stateRef.current;
+    if (!s.drag) return;
+    const dragged = s.tiles.find((t) => t.id === s.drag?.tileId);
+    if (!dragged) return;
+    const groupsBefore = computeWordGroups(s.tiles, WORLD_CONFIG, s.drag.tileId);
+    const passageOpen =
+      !s.lockedDoor1 &&
+      groupsBefore.some(
+        (g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room1'
+      ) &&
+      s.passageAnim > 0.7;
+    const clamped = clampTileToRoom(
+      wx - s.drag.offsetX,
+      wy - s.drag.offsetY,
+      WORLD_CONFIG,
+      s.dragZone,
+      passageOpen,
+      dragged.char
+    );
+    dragged.x = clamped.x;
+    dragged.y = clamped.y;
+    dragged.vx = clamped.x;
+    dragged.vy = clamped.y;
+    dragged.targetZ = 18;
+
+    const now = performance.now();
+    const rawDt = (now - s.lastDragTime) / 1000;
+    const moveDist = Math.hypot(dragged.x - s.lastDragX, dragged.y - s.lastDragY);
+    if (rawDt >= 0.006 || moveDist >= 0.5) {
+      const elDt = Math.max(0.004, Math.min(0.08, rawDt));
+      const instVx = (dragged.x - s.lastDragX) / elDt;
+      const instVy = (dragged.y - s.lastDragY) / elDt;
+      const alpha = 1 - Math.exp(-24 * elDt);
+      s.dragVelX = s.dragVelX * (1 - alpha) + instVx * alpha;
+      s.dragVelY = s.dragVelY * (1 - alpha) + instVy * alpha;
+      s.lastDragX = dragged.x;
+      s.lastDragY = dragged.y;
+      s.lastDragTime = now;
+    }
+
+    const rawSnap = findSnapCandidate(
+      dragged.id,
+      dragged.x,
+      dragged.y,
+      s.tiles,
+      WORLD_CONFIG,
+      s.dragZone
+    );
+    if (rawSnap && s.hasCompletedTac) {
+      const preview = applyTileDrop(
+        s.tiles,
+        dragged.id,
+        dragged.x,
+        dragged.y,
+        rawSnap,
+        WORLD_CONFIG,
+        s.dragZone,
+        false
+      );
+      const wouldFormAc = computeWordGroups(preview, WORLD_CONFIG, null).some(
+        (g) => g.text === 'ác'
+      );
+      s.drag.snap = wouldFormAc ? null : rawSnap;
+    } else {
+      s.drag.snap = rawSnap;
+    }
+  };
+
+  const updateHoverAtWorld = (wx: number, wy: number) => {
+    const s = stateRef.current;
+    if (s.currentRoom === 3 && s.q3HintPhase === 'asking' && s.q3PromptAnim > 0.35) {
+      s.hoveredQ3Choice = inChoiceRect(s.q3YesRect, wx, wy)
+        ? 'yes'
+        : inChoiceRect(s.q3NoRect, wx, wy)
+          ? 'no'
+          : null;
+    } else {
+      s.hoveredQ3Choice = null;
+    }
+
+    if (
+      s.acAnim > 0.35 &&
+      s.acTiles.length > 0 &&
+      isZoneInCurrentRoom(getTileDragZone(s.acTiles[0].y, WORLD_CONFIG, s.acTiles[0].char))
+    ) {
+      s.hoveredAcArrow = inChoiceRect(s.acPrevRect, wx, wy)
+        ? s.acStep > 0
+          ? 'prev'
+          : null
+        : inChoiceRect(s.acNextRect, wx, wy)
+          ? s.acStep < AC_DIALOGUE_LINES.length - 1
+            ? 'next'
+            : null
+          : null;
+    } else {
+      s.hoveredAcArrow = null;
+    }
+
+    if (s.floorCandy) {
+      s.floorCandy.hovered =
+        isZoneInCurrentRoom(getTileDragZone(s.floorCandy.y, WORLD_CONFIG, 'a')) &&
+        Math.hypot(wx - s.floorCandy.x, wy - s.floorCandy.y) <= 32;
+    }
+
+    s.caSacFishHovered = isOverCaSacFish(wx, wy);
+
+    if (s.currentRoom === 2) {
+      const signRect = getRoom2GuideSignboardRect(WORLD_CONFIG);
+      s.hoveredRoom2Signboard = inChoiceRect(
+        { x: signRect.x - 8, y: signRect.y - 10, w: signRect.w + 16, h: signRect.h + 22 },
+        wx,
+        wy
+      );
+    } else {
+      s.hoveredRoom2Signboard = false;
+    }
+
+    // Gentle cursor swipe on sand pile or water puddle lets player scatter particles playfully on hover
+    if ((s.catGrains.length > 0 || s.tuaSacDrops.length > 0) && !s.hoveredAcArrow && !s.hoveredQ3Choice) {
+      const prev = s.lastSandPointer ?? { x: wx, y: wy };
+      const dist = Math.hypot(wx - prev.x, wy - prev.y);
+      if (dist > 4) {
+        stirSandAt(wx, wy, (wx - prev.x) * 24, (wy - prev.y) * 24, false);
+        stirWaterAt(wx, wy, (wx - prev.x) * 24, (wy - prev.y) * 24, false);
+        s.lastSandPointer = { x: wx, y: wy };
+      }
+    } else {
+      s.lastSandPointer = { x: wx, y: wy };
+    }
+
+    const hit =
+      outcomeRef.current === 'PLAYING' &&
+      !s.hoveredQ3Choice &&
+      !s.hoveredAcArrow &&
+      !s.caSacFishHovered &&
+      !s.hoveredRoom2Signboard &&
+      !s.floorCandy?.hovered
+        ? hitTestTile(wx, wy)
+        : null;
+    const nextId = hit?.id ?? null;
+    if (nextId && nextId !== s.hoveredTileId) {
+      const now = performance.now();
+      if (now - s.lastHoverSoundAt > 45) {
+        s.lastHoverSoundAt = now;
+        soundFX.playHoverTile();
+      }
+    }
+    s.hoveredTileId = nextId;
+  };
+
+  syncVirtualCursorRef.current = () => {
+    const s = stateRef.current;
+    if (
+      isPausedRef.current ||
+      outcomeRef.current !== 'PLAYING' ||
+      s.rewind ||
+      !isVirtualCursorActive() ||
+      !isMouseOrPenPointer(s.activePointerType)
+    ) {
+      return;
+    }
+    const vc = getVirtualCursorCoords();
+    if (!vc) return;
+    const { wx, wy } = toWorld(vc.x, vc.y, s.activePointerType);
+    if (s.tacCutscene) {
+      syncTacCutsceneHover(wx, wy);
+    } else if (s.drag) {
+      syncDraggedTileToWorld(wx, wy);
+    } else if (s.sandDragging) {
+      const prev = s.lastSandPointer ?? { x: wx, y: wy };
+      if (Math.hypot(wx - prev.x, wy - prev.y) > 1) {
+        stirSandAt(wx, wy, (wx - prev.x) * 32, (wy - prev.y) * 32, false);
+        stirWaterAt(wx, wy, (wx - prev.x) * 32, (wy - prev.y) * 32, false);
+        s.lastSandPointer = { x: wx, y: wy };
+      }
+    } else if (!s.floorSteering && s.pointerInsideCanvas) {
+      updateHoverAtWorld(wx, wy);
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const s = stateRef.current;
+    if (isPausedRef.current || outcomeRef.current !== 'PLAYING' || s.rewind) return;
+    if (s.activePointerId !== null) {
+      const hasActiveInteraction = Boolean(s.drag || s.floorSteering || s.sandDragging);
+      const isStale =
+        !hasActiveInteraction ||
+        e.pointerType === 'mouse' ||
+        e.pointerId === s.activePointerId ||
+        !pressedPointerIdsRef.current.has(s.activePointerId);
+      if (isStale) {
+        finishPointerInteraction(s.activePointerId, e.currentTarget);
+        s.activePointerId = null;
+      } else {
+        // Ignore secondary touches while primary pointer is still genuinely pressed
+        return;
+      }
+    }
+    pressedPointerIdsRef.current.add(e.pointerId);
+    s.activePointerType = e.pointerType;
+    s.pointerInsideCanvas = true;
+    const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
+
+    // Lock all gameplay while "tác" spotlight cutscene is active; only navigate dialogue arrows
+    if (s.tacCutscene) {
+      if (inChoiceRect(s.tacCutscene.prevRect, wx, wy) && s.tacCutscene.step > 0) {
+        s.tacCutscene.step -= 1;
+        soundFX.playDialoguePage();
+      } else if (inChoiceRect(s.tacCutscene.nextRect, wx, wy)) {
+        if (s.tacCutscene.step < TAC_DIALOGUE_LINES.length - 1) {
+          s.tacCutscene.step += 1;
+          soundFX.playDialoguePage();
+        } else {
+          completeTacCutscene();
+        }
+      }
+      return;
+    }
+
+    if (
+      s.acAnim > 0.35 &&
+      s.acTiles.length > 0 &&
+      isZoneInCurrentRoom(getTileDragZone(s.acTiles[0].y, WORLD_CONFIG, s.acTiles[0].char)) &&
+      (s.acPrevRect || s.acNextRect)
+    ) {
+      if (inChoiceRect(s.acPrevRect, wx, wy)) {
+        if (s.acStep > 0) {
+          s.acStep -= 1;
+          soundFX.playDialoguePage();
+        }
+        return;
+      }
+      if (inChoiceRect(s.acNextRect, wx, wy)) {
+        if (s.acStep < AC_DIALOGUE_LINES.length - 1) {
+          s.acStep += 1;
+          soundFX.playDialoguePage();
+        }
+        return;
+      }
+    }
+
+    if (s.currentRoom === 3 && s.q3HintPhase === 'asking' && s.q3PromptAnim > 0.35) {
+      if (inChoiceRect(s.q3YesRect, wx, wy)) {
+        s.q3HintPhase = 'showing';
+        s.hoveredQ3Choice = null;
+        s.q3YesRect = null;
+        s.q3NoRect = null;
+        soundFX.playHintPop();
+        return;
+      }
+      if (inChoiceRect(s.q3NoRect, wx, wy)) {
+        s.q3HintPhase = 'declined';
+        s.hoveredQ3Choice = null;
+        s.q3YesRect = null;
+        s.q3NoRect = null;
+        soundFX.playModalToggle(false);
+        return;
+      }
+    }
+
+    if (
+      s.floorCandy &&
+      isZoneInCurrentRoom(getTileDragZone(s.floorCandy.y, WORLD_CONFIG, 'a')) &&
+      Math.hypot(wx - s.floorCandy.x, wy - s.floorCandy.y) <= 32
+    ) {
+      collectFloorCandy();
+      return;
+    }
+
+    if (isOverCaSacFish(wx, wy)) {
+      collectCaSacFish();
+      return;
+    }
+
+    if (s.currentRoom === 2) {
+      const signRect = getRoom2GuideSignboardRect(WORLD_CONFIG);
+      if (
+        inChoiceRect(
+          { x: signRect.x - 8, y: signRect.y - 10, w: signRect.w + 16, h: signRect.h + 22 },
+          wx,
+          wy
+        )
+      ) {
+        safeSetPointerCapture(e.currentTarget, e.pointerId);
+        guideSignPressedPointerIdRef.current = e.pointerId;
+        return;
+      }
+    }
+
+    const hit = hitTestTile(wx, wy);
+    const preGroupsCheck = hit ? computeWordGroups(s.tiles, WORLD_CONFIG, null) : [];
+    const playerGroupCheck = hit ? preGroupsCheck.find((g) => g.isFirstPerson) : undefined;
+    const isHallwayPlayerHit = Boolean(
+      hit &&
+        playerGroupCheck &&
+        playerGroupCheck.tiles.some((t) => t.id === hit.id) &&
+        playerGroupCheck.tiles.some((t) => {
+          const z = getTileDragZone(t.y, WORLD_CONFIG, t.char);
+          return z === 'hallway' || z === 'hallway2' || z === 'hallway3';
+        })
+    );
+
+    if (hit && !isHallwayPlayerHit) {
+
+      safeSetPointerCapture(e.currentTarget, e.pointerId);
+      s.activePointerId = e.pointerId;
+      s.floorSteering = false;
+      s.sandDragging = false;
+      if (s.aSacPanic && (hit.id === s.aSacPanic.aId || hit.id === s.aSacPanic.toneId)) {
+        s.aSacPanic = null;
+      }
+      hit.flyVx = 0;
+      hit.flyVy = 0;
+      hit.targetZ = 18;
+      hit.scale = 1.07;
+      s.dragZone = getTileDragZone(hit.y, WORLD_CONFIG, hit.char);
+      s.dragVelX = 0;
+      s.dragVelY = 0;
+      s.lastDragX = hit.x;
+      s.lastDragY = hit.y;
+      s.lastDragTime = performance.now();
+      s.drag = {
+        tileId: hit.id,
+        offsetX: wx - hit.x,
+        offsetY: wy - hit.y,
+        startX: hit.x,
+        startY: hit.y,
+        snap: null,
+      };
+      const preGroups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
+      s.dragStartedFromTa = preGroups.some(
+        (g) => g.isTa && g.tiles.some((t) => t.id === hit.id)
+      );
+      const brokeWord = preGroups.some(
+        (g) => g.tiles.length >= 2 && g.tiles.some((t) => t.id === hit.id)
+      );
+      soundFX.playPickup();
+      if (brokeWord) {
+        soundFX.playWordBreak();
+      }
+      return;
+    }
+
+    const groups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
+    const playerGroup = groups.find((g) => g.isFirstPerson);
+
+    const stirredSand = stirSandAt(wx, wy, 0, -90, true);
+    const stirredWater = stirWaterAt(wx, wy, 0, -110, true);
+    const stirredAny = stirredSand || stirredWater;
+
+    if (playerGroup && playerGroup.tiles.length >= 2) {
+      safeSetPointerCapture(e.currentTarget, e.pointerId);
+      s.activePointerId = e.pointerId;
+      s.floorSteering = true;
+      s.hasSteeredTa = true;
+      s.stepDistAccum = 28;
+      s.steerClientX = e.clientX;
+      s.steerClientY = e.clientY;
+      s.ripples.push({ x: wx, y: wy, age: 0 });
+      if (!stirredAny) {
+        soundFX.playFloorTap();
+      }
+      return;
+    }
+
+    if (stirredAny) {
+      safeSetPointerCapture(e.currentTarget, e.pointerId);
+      s.activePointerId = e.pointerId;
+      s.sandDragging = true;
+      s.lastSandPointer = { x: wx, y: wy };
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const s = stateRef.current;
+    if (s.rewind || isPausedRef.current) return;
+    if (
+      e.pointerType === 'mouse' &&
+      (e.buttons & 1) === 0 &&
+      (s.drag || s.floorSteering || s.sandDragging)
+    ) {
+      finishPointerInteraction(s.activePointerId ?? e.pointerId, e.currentTarget);
+      return;
+    }
+    if (
+      s.activePointerId !== null &&
+      e.pointerId !== s.activePointerId &&
+      (s.drag || s.floorSteering || s.sandDragging)
+    ) {
+      return;
+    }
+    if (!s.drag && !s.floorSteering && !s.sandDragging) {
+      s.activePointerType = e.pointerType;
+    }
+    s.pointerInsideCanvas = true;
+    const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
+
+    if (s.tacCutscene) {
+      syncTacCutsceneHover(wx, wy);
+      return;
+    }
+
+    if (s.drag) {
+      syncDraggedTileToWorld(wx, wy);
+    } else if (s.sandDragging) {
+      const prev = s.lastSandPointer ?? { x: wx, y: wy };
+      stirSandAt(wx, wy, (wx - prev.x) * 32, (wy - prev.y) * 32, false);
+      stirWaterAt(wx, wy, (wx - prev.x) * 32, (wy - prev.y) * 32, false);
+      s.lastSandPointer = { x: wx, y: wy };
+    } else if (s.floorSteering) {
+      s.steerClientX = e.clientX;
+      s.steerClientY = e.clientY;
+    } else {
+      updateHoverAtWorld(wx, wy);
+    }
+  };
+
+  const finishPointerInteraction = (pointerId: number, el?: HTMLCanvasElement | null) => {
+    const s = stateRef.current;
+    if (s.activePointerId !== null && pointerId !== s.activePointerId) return;
+    if (el) {
+      safeReleasePointerCapture(el, pointerId);
+    }
+    s.activePointerId = null;
+
+    if (s.sandDragging) {
+      s.sandDragging = false;
+      s.lastSandPointer = null;
+      return;
+    }
+
+    if (s.rewind || s.tacCutscene) {
+      s.floorSteering = false;
+      s.drag = null;
+      return;
+    }
+
+    if (s.floorSteering) {
+      s.floorSteering = false;
+      onSaveProgressRef.current({
+        currentRoom: s.currentRoom,
+        tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+        hasSteeredTa: s.hasSteeredTa,
+        hasCompletedTac: s.hasCompletedTac,
+        hasSeenAc: s.hasSeenAc,
+      });
+      return;
+    }
+
+    if (!s.drag) return;
+    if (isMouseOrPenPointer(s.activePointerType)) {
+      const vc = getVirtualCursorCoords();
+      if (vc) {
+        const { wx, wy } = toWorld(vc.x, vc.y, s.activePointerType);
+        syncDraggedTileToWorld(wx, wy);
+      }
+    }
+    const dragged = s.tiles.find((t) => t.id === s.drag?.tileId);
+    if (dragged) {
+      const idleMs = performance.now() - s.lastDragTime;
+      let throwVel: { vx: number; vy: number } | undefined;
+      if (idleMs <= 85) {
+        const speed = Math.hypot(s.dragVelX, s.dragVelY);
+        if (speed > 95) {
+          const maxThrow = 1150;
+          const scaleThrow = speed > maxThrow ? maxThrow / speed : 1;
+          throwVel = {
+            vx: s.dragVelX * scaleThrow,
+            vy: s.dragVelY * scaleThrow,
+          };
+        }
+      }
+
+      const throwSpeed = throwVel ? Math.hypot(throwVel.vx, throwVel.vy) : 0;
+      let effectiveSnap = throwSpeed > 820 ? null : s.drag.snap;
+      if (effectiveSnap && s.hasCompletedTac) {
+        const preview = applyTileDrop(
+          s.tiles,
+          dragged.id,
+          dragged.x,
+          dragged.y,
+          effectiveSnap,
+          WORLD_CONFIG,
+          s.dragZone,
+          false
+        );
+        const wouldFormAc = computeWordGroups(preview, WORLD_CONFIG, null).some(
+          (g) => g.text === 'ác'
+        );
+        if (wouldFormAc) effectiveSnap = null;
+      }
+
+      const groupsBefore = computeWordGroups(s.tiles, WORLD_CONFIG, s.drag.tileId);
+      const passageOpen =
+        !s.lockedDoor1 &&
+        groupsBefore.some(
+          (g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room1'
+        ) &&
+        s.passageAnim > 0.7;
+      const nextTiles = applyTileDrop(
+        s.tiles,
+        dragged.id,
+        dragged.x,
+        dragged.y,
+        effectiveSnap,
+        WORLD_CONFIG,
+        s.dragZone,
+        passageOpen,
+        throwVel
+      );
+      s.tiles = nextTiles;
+      if (
+        s.dragStartedFromTa &&
+        !s.hasShownTaSplitHint &&
+        !s.tacCutscene &&
+        s.currentRoom <= 2
+      ) {
+        const afterGroups = computeWordGroups(nextTiles, WORLD_CONFIG, null);
+        const stillHasPlayer = afterGroups.some((g) => g.isFirstPerson);
+        const formedTac = afterGroups.some((g) => g.isTac);
+        if (!stillHasPlayer && !formedTac) {
+          s.hasShownTaSplitHint = true;
+          s.taSplitHintTimer = 5.5;
+          soundFX.playHintPop();
+        }
+      }
+      s.dragStartedFromTa = false;
+      s.wasAnyTileMoving = nextTiles.some(
+        (t) => Math.hypot(t.flyVx ?? 0, t.flyVy ?? 0) > 10
+      );
+      if (effectiveSnap?.kind === 'insert') {
+        soundFX.playSnapInsert();
+      } else if (effectiveSnap?.kind === 'replace') {
+        soundFX.playSnapReplace();
+      } else if (effectiveSnap?.kind === 'stackTop' || effectiveSnap?.kind === 'stackBottom') {
+        soundFX.playSnapTone();
+      } else if (throwSpeed > 95) {
+        soundFX.playThrow(throwSpeed);
+      } else {
+        soundFX.playDrop(false);
+      }
+      onSaveProgressRef.current({
+        currentRoom: s.currentRoom,
+        tiles: nextTiles.map((t) => ({ ...t, trail: [] })),
+        hasSteeredTa: s.hasSteeredTa,
+        hasCompletedTac: s.hasCompletedTac,
+        hasSeenAc: s.hasSeenAc,
+      });
+    }
+    s.drag = null;
+  };
+  finishPointerRef.current = (pointerId) => finishPointerInteraction(pointerId, canvasRef.current);
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (guideSignPressedPointerIdRef.current === e.pointerId) {
+      guideSignPressedPointerIdRef.current = null;
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
+      const s = stateRef.current;
+      if (!isPausedRef.current && outcomeRef.current === 'PLAYING' && !s.rewind && s.currentRoom === 2) {
+        const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
+        const signRect = getRoom2GuideSignboardRect(WORLD_CONFIG);
+        if (
+          inChoiceRect(
+            { x: signRect.x - 8, y: signRect.y - 10, w: signRect.w + 16, h: signRect.h + 22 },
+            wx,
+            wy
+          )
+        ) {
+          guideBackdropPointerIdRef.current = null;
+          soundFX.playModalToggle(true);
+          setGuideSignOpen(true);
+        }
+      }
+      return;
+    }
+    finishPointerInteraction(e.pointerId, e.currentTarget);
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (guideSignPressedPointerIdRef.current === e.pointerId) {
+      guideSignPressedPointerIdRef.current = null;
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
+      return;
+    }
+    finishPointerInteraction(e.pointerId, e.currentTarget);
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (guideSignPressedPointerIdRef.current === e.pointerId) {
+      guideSignPressedPointerIdRef.current = null;
+      return;
+    }
+    const s = stateRef.current;
+    if (s.activePointerId !== null && e.pointerId !== s.activePointerId) return;
+    finishPointerInteraction(e.pointerId, null);
+  };
+
+  return (
+    <div className="relative w-full h-full overflow-hidden">
+      <svg className="pointer-events-none absolute w-0 h-0 overflow-hidden" aria-hidden="true">
+        <defs>
+          <filter
+            id="game-cam-motion-blur"
+            filterUnits="objectBoundingBox"
+            x="-60%"
+            y="-60%"
+            width="220%"
+            height="220%"
+          >
+            <feGaussianBlur
+              ref={camFeBlurRef}
+              in="SourceGraphic"
+              stdDeviation="0 0"
+              edgeMode="none"
+            />
+          </filter>
+        </defs>
+      </svg>
+
+      <div ref={camBlurAlignRef} className="w-full h-full will-change-transform">
+        <div ref={camBlurUnalignRef} className="w-full h-full will-change-transform">
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onPointerLeave={() => {
+              stateRef.current.pointerInsideCanvas = false;
+            }}
+            onTouchStart={(e) => {
+              if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+              const t = e.changedTouches[0];
+              if (!t) return;
+              handlePointerDown({
+                pointerId: t.identifier,
+                pointerType: 'touch',
+                button: 0,
+                buttons: 1,
+                clientX: t.clientX,
+                clientY: t.clientY,
+                currentTarget: e.currentTarget,
+                preventDefault: () => e.preventDefault(),
+              } as unknown as React.PointerEvent<HTMLCanvasElement>);
+            }}
+            onTouchMove={(e) => {
+              if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+              const t = e.changedTouches[0];
+              if (!t) return;
+              handlePointerMove({
+                pointerId: t.identifier,
+                pointerType: 'touch',
+                button: 0,
+                buttons: 1,
+                clientX: t.clientX,
+                clientY: t.clientY,
+                currentTarget: e.currentTarget,
+                preventDefault: () => e.preventDefault(),
+              } as unknown as React.PointerEvent<HTMLCanvasElement>);
+            }}
+            onTouchEnd={(e) => {
+              if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+              const t = e.changedTouches[0];
+              if (!t) return;
+              handlePointerUp({
+                pointerId: t.identifier,
+                pointerType: 'touch',
+                button: 0,
+                buttons: 0,
+                clientX: t.clientX,
+                clientY: t.clientY,
+                currentTarget: e.currentTarget,
+                preventDefault: () => e.preventDefault(),
+              } as unknown as React.PointerEvent<HTMLCanvasElement>);
+            }}
+            onTouchCancel={(e) => {
+              if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+              const t = e.changedTouches[0];
+              if (!t) return;
+              handlePointerCancel({
+                pointerId: t.identifier,
+                pointerType: 'touch',
+                currentTarget: e.currentTarget,
+              } as unknown as React.PointerEvent<HTMLCanvasElement>);
+            }}
+            onLostPointerCapture={handleLostPointerCapture}
+            onContextMenu={(e) => e.preventDefault()}
+            className="w-full h-full block touch-none cursor-pointer"
+          />
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {banner && (
+          <motion.div
+            key={banner.key}
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25 }}
+            className="pointer-events-none fixed top-6 left-1/2 -translate-x-1/2 z-20"
+          >
+            <SketchFrame
+              seed={707}
+              fill="rgba(38, 24, 16, 0.86)"
+              stroke="#261810"
+              strokeWidth={2}
+              shadowOffset={0}
+              wobble={0.8}
+              className="px-7 py-2 text-[#fffef8] text-xl font-bold tracking-wide"
+            >
+              {banner.text.split(/([0-9]+)/g).map((seg, idx) =>
+                /^[0-9]+$/.test(seg) ? (
+                  <span key={idx} className="font-num">
+                    {seg}
+                  </span>
+                ) : (
+                  seg
+                )
+              )}
+            </SketchFrame>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {achievementBanner && (
+          <motion.div
+            key={achievementBanner.key}
+            initial={{ opacity: 0, x: 24, y: -8 }}
+            animate={{ opacity: 1, x: 0, y: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+            className="pointer-events-none fixed top-[74px] right-4 z-30 overflow-visible"
+          >
+            <SketchFrame
+              seed={808}
+              fill="#fffef8"
+              stroke="#261810"
+              strokeWidth={2.4}
+              shadowOffset={5}
+              wobble={0.9}
+              className={`px-5 py-3 text-[#261810] ${
+                achievementBanner.text === TUA_ACHIEVEMENT_ID ? 'w-[300px] overflow-visible' : ''
+              }`}
+            >
+              <div className="text-[11px] font-bold tracking-wider text-[#594030]">
+                chúc mừng, bạn đã nhận được thành tựu:
+              </div>
+              <div
+                className={`text-base font-bold mt-0.5 ${
+                  achievementBanner.text === TUA_ACHIEVEMENT_ID
+                    ? 'whitespace-nowrap'
+                    : ''
+                }`}
+              >
+                {(achievementBanner.text === TUA_ACHIEVEMENT_ID
+                  ? TUA_ACHIEVEMENT_OVERFLOW_TEXT
+                  : achievementBanner.text
+                )
+                  .split(/([0-9]+)/g)
+                  .map((seg, idx) =>
+                    /^[0-9]+$/.test(seg) ? (
+                      <span key={idx} className="font-num">
+                        {seg}
+                      </span>
+                    ) : (
+                      seg
+                    )
+                  )}
+              </div>
+            </SketchFrame>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Stacked fixed-size dictionary notification cards at bottom-right above the bookmark tab */}
+      {dictToasts.length > 0 && !expandedDict && (
+        <div className="pointer-events-none fixed bottom-14 sm:bottom-16 right-2.5 sm:right-3.5 z-30 flex flex-col-reverse items-end gap-2 max-h-[calc(100%-88px)]">
+          <AnimatePresence initial={false}>
+            {dictToasts.map((item) => (
+              <motion.div
+                key={item.id}
+                layout
+                initial={{ opacity: 0, scale: 0.85, y: 24 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.85, y: -16 }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                onClick={() => expandDictToast(item)}
+                role="button"
+                tabIndex={0}
+                aria-label={`mở rộng giải nghĩa từ ${item.entry.title}`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    expandDictToast(item);
+                  }
+                }}
+                className="pointer-events-auto cursor-pointer w-[min(170px,calc(100vw-16px))] sm:w-[200px] h-[66px] sm:h-[76px] shrink-0"
+              >
+                <SketchFrame
+                  seed={818 + (item.id % 7)}
+                  fill="#fffef8"
+                  stroke="#261810"
+                  strokeWidth={2.0}
+                  shadowOffset={3}
+                  wobble={0.85}
+                  className="w-full h-full px-2 py-1.5 sm:px-2.5 sm:py-2 text-[#261810] flex flex-col overflow-visible"
+                >
+                  <div className="flex items-center justify-between gap-1.5 shrink-0">
+                    <div className="text-[11.5px] sm:text-[13px] font-bold leading-tight text-[#261810] truncate">
+                      {item.entry.title}
+                    </div>
+                    <BookOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#594030]" strokeWidth={2.2} />
+                  </div>
+                  <div className="mt-0.5 space-y-0.5 text-[9.5px] sm:text-[11px] leading-tight text-[#312016] overflow-hidden line-clamp-1">
+                    {item.entry.meanings.map((m, idx) => (
+                      <div key={idx}>{m}</div>
+                    ))}
+                  </div>
+                  {item.entry.note && (
+                    <div className="mt-auto pt-0.5 border-t border-[#261810]/15 text-[9px] sm:text-[10px] leading-tight text-[#594030] truncate">
+                      {item.entry.note}
+                    </div>
+                  )}
+                </SketchFrame>
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+      )}
+
+      <AnimatePresence>
+        {expandedDict && (
+          <motion.div
+            key={`dict-expanded-${expandedDict.id}`}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => {
+              soundFX.playModalToggle(false);
+              closeExpandedDict();
+            }}
+            className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1px] p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 26 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-[min(360px,92vw)] h-[270px] sm:h-[300px]"
+            >
+              <SketchFrame
+                seed={818}
+                fill="#fffef8"
+                stroke="#261810"
+                strokeWidth={2.6}
+                shadowOffset={6}
+                wobble={1.0}
+                className="w-full h-full px-4 py-3.5 sm:px-5 sm:py-4 text-[#261810] flex flex-col overflow-hidden"
+              >
+                <div className="flex items-start justify-between gap-3 shrink-0 pb-2 border-b border-[#261810]/15">
+                  <div className="flex items-center gap-2 text-[19px] sm:text-[21px] font-bold leading-snug text-[#261810]">
+                    <BookOpen className="w-5 h-5 shrink-0 text-[#594030]" strokeWidth={2.2} />
+                    <span>{expandedDict.entry.title}</span>
+                  </div>
+                  <SketchButton
+                    variant="secondary"
+                    seed={829}
+                    shadowOffset={2}
+                    onClick={() => {
+                      soundFX.playModalToggle(false);
+                      closeExpandedDict();
+                    }}
+                    ariaLabel="đóng chú thích từ điển"
+                    className="w-9 h-9 shrink-0"
+                  >
+                    <X className="w-4.5 h-4.5" />
+                  </SketchButton>
+                </div>
+                <div className="mt-2.5 flex-1 min-h-0 overflow-y-auto pr-1 space-y-2.5">
+                  <div className="space-y-1 text-[15px] sm:text-[16px] leading-relaxed text-[#312016]">
+                    {expandedDict.entry.meanings.map((m, idx) => (
+                      <div key={idx}>{m}</div>
+                    ))}
+                  </div>
+                  {expandedDict.entry.note && (
+                    <div className="pt-2.5 border-t border-dashed border-[#261810]/20 text-[13.5px] sm:text-[14.5px] leading-relaxed text-[#594030]">
+                      {expandedDict.entry.note}
+                    </div>
+                  )}
+                </div>
+              </SketchFrame>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {guideSignOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onPointerDown={(e) => {
+              if (
+                e.target === e.currentTarget &&
+                (e.pointerType !== 'mouse' || e.button === 0)
+              ) {
+                guideBackdropPointerIdRef.current = e.pointerId;
+              }
+            }}
+            onPointerUp={(e) => {
+              if (
+                e.target === e.currentTarget &&
+                guideBackdropPointerIdRef.current === e.pointerId
+              ) {
+                guideBackdropPointerIdRef.current = null;
+                soundFX.playModalToggle(false);
+                setGuideSignOpen(false);
+              } else {
+                guideBackdropPointerIdRef.current = null;
+              }
+            }}
+            onPointerCancel={() => {
+              guideBackdropPointerIdRef.current = null;
+            }}
+            className="fixed inset-0 z-40 bg-[#fffef8]/80 backdrop-blur-[1.5px] flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 8 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 26 }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[420px]"
+            >
+              <SketchFrame
+                seed={851}
+                fill="#fffef8"
+                stroke="#261810"
+                strokeWidth={2.6}
+                shadowOffset={7}
+                wobble={1.0}
+                className="w-full p-5 sm:p-6 text-[#261810]"
+              >
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2 text-lg font-bold">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#261810] text-[#fffef8] text-xs font-sans font-bold">
+                      ?
+                    </span>
+                    <span className="translate-y-[1px]">cách chơi</span>
+                  </div>
+                  <SketchButton
+                    variant="secondary"
+                    seed={853}
+                    shadowOffset={2}
+                    ariaLabel="đóng"
+                    onClick={() => {
+                      soundFX.playModalToggle(false);
+                      setGuideSignOpen(false);
+                    }}
+                    className="w-8 h-8 flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </SketchButton>
+                </div>
+
+                <p className="text-[16px] leading-relaxed text-[#312016]">
+                  ở mọi màn, cần dùng các từ có nghĩa gần với việc{' '}
+                  <strong className="font-bold text-[#261810]">mở cửa qua màn</strong> (
+                  <strong className="font-bold text-[#261810]">"mở"</strong>,{' '}
+                  <strong className="font-bold text-[#261810]">"qua"</strong>,{' '}
+                  <strong className="font-bold text-[#261810]">"tiếp"</strong>,...) để mở cửa qua
+                  màn và ít nhất một từ{' '}
+                  <strong className="font-bold text-[#261810]">ngôi thứ nhất</strong> (
+                  <strong className="font-bold text-[#261810]">"tôi"</strong>,{' '}
+                  <strong className="font-bold text-[#261810]">"tao"</strong>,{' '}
+                  <strong className="font-bold text-[#261810]">"mình"</strong>, ...) để di chuyển.
+                </p>
+              </SketchFrame>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};

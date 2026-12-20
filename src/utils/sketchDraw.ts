@@ -1,0 +1,4495 @@
+import { DragState, LetterTile, MoveRipple, WorldConfig, WordGroup } from '../types/game';
+import {
+  getTileDepth,
+  getTileTopHeight,
+  getTileTotalHeight,
+  isToneChar,
+  TONE_STACK_OFFSET_Y,
+} from '../engine/wordLogic';
+import { getLineBoilFrame, isLineBoilEnabled } from './lineBoil';
+import { subscribePaperTheme } from './theme';
+import friedFishPhotoUrl from '../assets/images/fried_fish_photo_1797743712920.jpg';
+
+/** Deterministic PRNG for steady hand-drawn wobble */
+export function seededRand(seed: number): () => number {
+  let s = seed | 0 || 1;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Cached Path2D pool to avoid recomputing organic lines every frame */
+const pathCache = new Map<string, Path2D>();
+const MAX_PATH_CACHE = 6000;
+
+function cacheSketchPath(key: string, path: Path2D) {
+  if (pathCache.size >= MAX_PATH_CACHE) {
+    // Evict only the oldest ~600 entries instead of wiping all static world/tile paths
+    let removed = 0;
+    for (const k of pathCache.keys()) {
+      pathCache.delete(k);
+      if (++removed >= 600) break;
+    }
+  }
+  pathCache.set(key, path);
+}
+
+function getSketchLinePath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  seed: number,
+  wobble: number,
+  doublePass: boolean
+): Path2D {
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const effSeed = seed + boil * 97;
+  const effWobble = boilOn ? Math.max(2.0, wobble * 2.35) : wobble * 0.85;
+  const key = `L:${effSeed}:${boilOn ? 1 : 0}:${Math.round(effWobble * 10)}:${doublePass ? 1 : 0}:${Math.round(x2 - x1)}:${Math.round(y2 - y1)}`;
+  const cached = pathCache.get(key);
+  if (cached) return cached;
+
+  const p = new Path2D();
+  const rand = seededRand(effSeed);
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const passes = doublePass ? 2 : 1;
+  for (let pass = 0; pass < passes; pass++) {
+    const midX = dx / 2 + (rand() - 0.5) * effWobble * 1.65;
+    const midY = dy / 2 + (rand() - 0.5) * effWobble * 1.65;
+    const endJitter = boilOn
+      ? effWobble * (pass === 0 ? 0.65 : 1.05)
+      : pass === 0
+        ? 0
+        : effWobble * 0.35;
+    const sx = (rand() - 0.5) * endJitter;
+    const sy = (rand() - 0.5) * endJitter;
+    const ex = dx + (rand() - 0.5) * endJitter;
+    const ey = dy + (rand() - 0.5) * endJitter;
+    p.moveTo(sx, sy);
+    p.quadraticCurveTo(midX, midY, ex, ey);
+  }
+  cacheSketchPath(key, p);
+  return p;
+}
+
+export function sketchLine(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  seed: number,
+  wobble = 1.3,
+  doublePass = true
+) {
+  if (Math.hypot(x2 - x1, y2 - y1) < 0.5) return;
+  const path = getSketchLinePath(x1, y1, x2, y2, seed, wobble, doublePass);
+  ctx.save();
+  ctx.translate(x1, y1);
+  ctx.stroke(path);
+  ctx.restore();
+}
+
+function getSketchRectPath(
+  w: number,
+  h: number,
+  seed: number,
+  wobble: number,
+  doublePass: boolean
+): Path2D {
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const effSeed = seed + boil * 97;
+  const effWobble = boilOn ? Math.max(2.1, wobble * 2.35) : wobble * 0.85;
+  const cornerJitter = boilOn ? effWobble * 0.95 : effWobble * 0.6;
+  const key = `R:${effSeed}:${boilOn ? 1 : 0}:${Math.round(w)}:${Math.round(h)}:${Math.round(effWobble * 10)}:${doublePass ? 1 : 0}`;
+  const cached = pathCache.get(key);
+  if (cached) return cached;
+
+  const p = new Path2D();
+  const rand = seededRand(effSeed);
+  const passes = doublePass ? 2 : 1;
+  const addEdge = (ax: number, ay: number, bx: number, by: number) => {
+    const mx = (ax + bx) / 2 + (rand() - 0.5) * effWobble * 1.75;
+    const my = (ay + by) / 2 + (rand() - 0.5) * effWobble * 1.75;
+    p.moveTo(ax + (rand() - 0.5) * cornerJitter, ay + (rand() - 0.5) * cornerJitter);
+    p.quadraticCurveTo(mx, my, bx + (rand() - 0.5) * cornerJitter, by + (rand() - 0.5) * cornerJitter);
+  };
+  for (let pass = 0; pass < passes; pass++) {
+    addEdge(0, 0, w, 0);
+    addEdge(w, 0, w, h);
+    addEdge(w, h, 0, h);
+    addEdge(0, h, 0, 0);
+  }
+  cacheSketchPath(key, p);
+  return p;
+}
+
+export function sketchRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seed: number,
+  wobble = 1.2,
+  doublePass = true
+) {
+  if (w < 1 || h < 1) return;
+  const path = getSketchRectPath(w, h, seed, wobble, doublePass);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.stroke(path);
+  ctx.restore();
+}
+
+/** Pre-baked 3-frame seamless boiling diagonal hatch CanvasPatterns */
+const hatchPatternCache = new Map<string, CanvasPattern | null>();
+
+function getHatchPattern(
+  ctx: CanvasRenderingContext2D,
+  spacing: number,
+  strokeStyle: string,
+  boilFrame: number,
+  boilOn: boolean
+): CanvasPattern | null {
+  const frameKey = boilOn ? boilFrame : 0;
+  const key = `${spacing}:${strokeStyle}:${frameKey}`;
+  if (hatchPatternCache.has(key)) return hatchPatternCache.get(key) ?? null;
+
+  const tile = document.createElement('canvas');
+  const count = 4;
+  const size = spacing * count;
+  tile.width = size;
+  tile.height = size;
+  const tctx = tile.getContext('2d');
+  if (!tctx) return null;
+
+  tctx.strokeStyle = strokeStyle;
+  tctx.lineWidth = 1;
+  tctx.lineCap = 'round';
+  for (let i = -count; i < count * 2; i++) {
+    const offset = i * spacing;
+    const modIdx = ((i % count) + count) % count;
+    const bulge = boilOn
+      ? (seededRand(701 + frameKey * 97 + modIdx * 31)() - 0.5) * 2.6
+      : 0;
+    const mx = offset + size * 0.5 + bulge;
+    const my = size * 0.5 + bulge;
+    tctx.beginPath();
+    tctx.moveTo(offset, size);
+    tctx.quadraticCurveTo(mx, my, offset + size, 0);
+    tctx.stroke();
+  }
+  const pattern = ctx.createPattern(tile, 'repeat');
+  hatchPatternCache.set(key, pattern);
+  return pattern;
+}
+
+export function drawHatchRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  spacing: number,
+  _seed: number,
+  strokeStyle = 'rgba(38, 24, 16, 0.34)',
+  _lineWidth = 1
+) {
+  if (w <= 0 || h <= 0) return;
+  const boilOn = isLineBoilEnabled();
+  const boilFrame = getLineBoilFrame();
+  const pattern = getHatchPattern(ctx, spacing, strokeStyle, boilFrame, boilOn);
+  if (pattern) {
+    ctx.save();
+    ctx.fillStyle = pattern;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+}
+
+function traceSketchRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+  seed: number,
+  wobble = 1.05
+) {
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  if (!boilOn || w < 4 || h < 4) {
+    ctx.beginPath();
+    if (typeof (ctx as { roundRect?: unknown }).roundRect === 'function') {
+      ctx.roundRect(x, y, w, h, r);
+    } else {
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+    return;
+  }
+
+  const rand = seededRand(seed + boil * 97);
+  const wAmt = Math.max(1.2, wobble * 1.45);
+  const jitter = () => (rand() - 0.5) * wAmt;
+
+  ctx.beginPath();
+  ctx.moveTo(x + r + jitter(), y + jitter());
+  ctx.quadraticCurveTo(x + w * 0.5 + jitter(), y + jitter(), x + w - r + jitter(), y + jitter());
+  ctx.quadraticCurveTo(x + w + jitter(), y + jitter(), x + w + jitter(), y + r + jitter());
+  ctx.quadraticCurveTo(x + w + jitter(), y + h * 0.5 + jitter(), x + w + jitter(), y + h - r + jitter());
+  ctx.quadraticCurveTo(x + w + jitter(), y + h + jitter(), x + w - r + jitter(), y + h + jitter());
+  ctx.quadraticCurveTo(x + w * 0.5 + jitter(), y + h + jitter(), x + r + jitter(), y + h + jitter());
+  ctx.quadraticCurveTo(x + jitter(), y + h + jitter(), x + jitter(), y + h - r + jitter());
+  ctx.quadraticCurveTo(x + jitter(), y + h * 0.5 + jitter(), x + jitter(), y + r + jitter());
+  ctx.quadraticCurveTo(x + jitter(), y + jitter(), x + r + jitter(), y + jitter());
+  ctx.closePath();
+}
+
+/** 3-frame offscreen cache for boiling static paper floors and outer walls */
+const cachedContinuousWorldFrames: Array<{
+  canvas: HTMLCanvasElement;
+  dpr: number;
+  width: number;
+  height: number;
+  boilOn: boolean;
+} | null> = [null, null, null];
+
+subscribePaperTheme(() => {
+  hatchPatternCache.clear();
+  cachedContinuousWorldFrames[0] = null;
+  cachedContinuousWorldFrames[1] = null;
+  cachedContinuousWorldFrames[2] = null;
+  blurredCensorCache.clear();
+});
+
+export function drawStaticContinuousWorld(
+  ctx: CanvasRenderingContext2D,
+  cfg: WorldConfig,
+  dpr: number
+) {
+  const boilOn = isLineBoilEnabled();
+  const boilFrame = getLineBoilFrame();
+  let cachedContinuousWorld = cachedContinuousWorldFrames[boilFrame];
+  if (
+    !cachedContinuousWorld ||
+    cachedContinuousWorld.dpr !== dpr ||
+    cachedContinuousWorld.width !== cfg.worldWidth ||
+    cachedContinuousWorld.height !== cfg.worldHeight ||
+    cachedContinuousWorld.boilOn !== boilOn
+  ) {
+    const off = document.createElement('canvas');
+    off.width = Math.round(cfg.worldWidth * dpr);
+    off.height = Math.round(cfg.worldHeight * dpr);
+    const octx = off.getContext('2d');
+    if (octx) {
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      octx.fillStyle = '#fffef8';
+      octx.fillRect(0, 0, cfg.worldWidth, cfg.worldHeight);
+
+      const {
+        roomLeft,
+        roomRight,
+        room1Top,
+        room1Bottom,
+        room2Top,
+        room2Bottom,
+        room3Top,
+        room3Bottom,
+        room4Top,
+        room4Bottom,
+        passageLeft,
+        passageRight,
+      } = cfg;
+      const wallThick = 14;
+      const wallFaceH = 26;
+
+      // 1. Synchronized continuous 64x64 paper floor grid across Rooms 1 -> 2 -> 3 -> 4
+      octx.save();
+      octx.strokeStyle = boilOn ? 'rgba(38, 24, 16, 0.088)' : 'rgba(38, 24, 16, 0.068)';
+      octx.lineWidth = 1.05;
+      const cell = 64;
+      let s = 100;
+
+      for (let gx = roomLeft + cell; gx < roomRight; gx += cell) {
+        if (gx > passageLeft && gx < passageRight) {
+          sketchLine(octx, gx, room1Top, gx, room4Bottom, s++, 1.05, false);
+        } else {
+          sketchLine(octx, gx, room1Top, gx, room1Bottom, s++, 1.05, false);
+          sketchLine(octx, gx, room2Top, gx, room2Bottom, s++, 1.05, false);
+          sketchLine(octx, gx, room3Top, gx, room3Bottom, s++, 1.05, false);
+          sketchLine(octx, gx, room4Top, gx, room4Bottom, s++, 1.05, false);
+        }
+      }
+
+      for (let gy = room1Top + cell; gy < room4Bottom; gy += cell) {
+        if (gy < room1Bottom) {
+          sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
+        } else if (gy <= room2Top) {
+          sketchLine(octx, passageLeft, gy, passageRight, gy, s++, 1.05, false);
+        } else if (gy < room2Bottom) {
+          sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
+        } else if (gy <= room3Top) {
+          sketchLine(octx, passageLeft, gy, passageRight, gy, s++, 1.05, false);
+        } else if (gy < room3Bottom) {
+          sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
+        } else if (gy <= room4Top) {
+          sketchLine(octx, passageLeft, gy, passageRight, gy, s++, 1.05, false);
+        } else {
+          sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
+        }
+      }
+
+      // Faint hand-drawn level numerals on floors (subtly jitter per boil frame)
+      const rCx = (roomLeft + roomRight) / 2;
+      const r1Cy = (room1Top + room1Bottom) / 2 + 6;
+      const r2Cy = (room2Top + room2Bottom) / 2 + 6;
+      const r3Cy = (room3Top + room3Bottom) / 2 + 6;
+      const r4Cy = (room4Top + room4Bottom) / 2 + 6;
+      octx.fillStyle = 'rgba(38, 24, 16, 0.08)';
+      octx.font = '700 160px "Mynerve", cursive';
+      octx.textAlign = 'center';
+      octx.textBaseline = 'middle';
+      const drawFloorLabel = (text: string, lx: number, ly: number, seed: number) => {
+        if (!boilOn) {
+          octx.fillText(text, lx, ly);
+          return;
+        }
+        const nRand = seededRand(seed + boilFrame * 83);
+        octx.save();
+        octx.translate(lx + (nRand() - 0.5) * 2.4, ly + (nRand() - 0.5) * 2.4);
+        octx.rotate((nRand() - 0.5) * 0.026);
+        octx.fillText(text, 0, 0);
+        octx.restore();
+      };
+      drawFloorLabel('1', rCx, r1Cy, 811);
+      drawFloorLabel('2', rCx, r2Cy, 812);
+      drawFloorLabel('3', rCx, r3Cy, 813);
+      drawFloorLabel('4', rCx, r4Cy, 814);
+
+      octx.fillStyle = 'rgba(38, 24, 16, 0.27)';
+      octx.font = '700 20px "Mynerve", cursive';
+      drawFloorLabel('hoàn thành màn 3 • sắp có màn 4!', rCx, r4Cy + 115, 815);
+
+      // Uniform paper grain stipples (shift subtly between boil frames)
+      octx.fillStyle = 'rgba(38, 24, 16, 0.095)';
+      const rand = seededRand(9001 + (boilOn ? boilFrame * 43 : 0));
+      const addStipples = (x0: number, x1: number, y0: number, y1: number, count: number) => {
+        for (let i = 0; i < count; i++) {
+          const px = x0 + 14 + rand() * Math.max(8, x1 - x0 - 28);
+          const py = y0 + 14 + rand() * Math.max(8, y1 - y0 - 28);
+          octx.beginPath();
+          octx.arc(px, py, 0.7 + rand() * 0.9, 0, Math.PI * 2);
+          octx.fill();
+        }
+      };
+      addStipples(roomLeft, roomRight, room1Top, room1Bottom, 65);
+      addStipples(passageLeft, passageRight, room1Bottom, room2Top, 16);
+      addStipples(roomLeft, roomRight, room2Top, room2Bottom, 65);
+      addStipples(passageLeft, passageRight, room2Bottom, room3Top, 16);
+      addStipples(roomLeft, roomRight, room3Top, room3Bottom, 65);
+      addStipples(passageLeft, passageRight, room3Bottom, room4Top, 16);
+      addStipples(roomLeft, roomRight, room4Top, room4Bottom, 65);
+      octx.restore();
+
+      // 2. Static Wall Fills & Hatches (Rooms 1 -> 4 + Hallways 1 -> 3)
+      const r1OuterTop = room1Top - wallFaceH - wallThick;
+      const r1OuterBot = room1Bottom + wallThick;
+      const r2OuterTop = room2Top - wallFaceH - wallThick;
+      const r2OuterBot = room2Bottom + wallThick;
+      const r3OuterTop = room3Top - wallFaceH - wallThick;
+      const r3OuterBot = room3Bottom + wallThick;
+      const r4OuterTop = room4Top - wallFaceH - wallThick;
+      const r4OuterBot = room4Bottom + wallThick;
+
+      const fillHatchedWall = (x: number, y: number, w: number, h: number, seed: number, alpha = 0.22) => {
+        if (w <= 0 || h <= 0) return;
+        octx.fillStyle = '#fffef8';
+        octx.fillRect(x, y, w, h);
+        drawHatchRect(octx, x, y, w, h, 7, seed, `rgba(38, 24, 16,${alpha})`);
+      };
+
+      // Room 1 walls
+      fillHatchedWall(roomLeft - wallThick, r1OuterTop, wallThick, r1OuterBot - r1OuterTop, 201);
+      fillHatchedWall(roomRight, r1OuterTop, wallThick, r1OuterBot - r1OuterTop, 202);
+      fillHatchedWall(roomLeft, r1OuterTop, roomRight - roomLeft, wallThick, 203);
+      fillHatchedWall(roomLeft, room1Top - wallFaceH, roomRight - roomLeft, wallFaceH, 204, 0.42);
+      fillHatchedWall(roomLeft, room1Bottom, passageLeft - roomLeft, wallThick, 205);
+      fillHatchedWall(passageRight, room1Bottom, roomRight - passageRight, wallThick, 206);
+
+      // Hallway 1 side walls
+      fillHatchedWall(passageLeft - wallThick, r1OuterBot, wallThick, r2OuterTop - r1OuterBot, 207);
+      fillHatchedWall(passageRight, r1OuterBot, wallThick, r2OuterTop - r1OuterBot, 208);
+
+      // Room 2 walls (open top AND bottom passage)
+      fillHatchedWall(roomLeft - wallThick, r2OuterTop, wallThick, r2OuterBot - r2OuterTop, 209);
+      fillHatchedWall(roomRight, r2OuterTop, wallThick, r2OuterBot - r2OuterTop, 210);
+      fillHatchedWall(roomLeft, r2OuterTop, passageLeft - roomLeft, wallThick, 211);
+      fillHatchedWall(passageRight, r2OuterTop, roomRight - passageRight, wallThick, 212);
+      fillHatchedWall(roomLeft, room2Top - wallFaceH, passageLeft - roomLeft, wallFaceH, 213, 0.42);
+      fillHatchedWall(passageRight, room2Top - wallFaceH, roomRight - passageRight, wallFaceH, 214, 0.42);
+      fillHatchedWall(roomLeft, room2Bottom, passageLeft - roomLeft, wallThick, 215);
+      fillHatchedWall(passageRight, room2Bottom, roomRight - passageRight, wallThick, 216);
+
+      // Hallway 2 side walls
+      fillHatchedWall(passageLeft - wallThick, r2OuterBot, wallThick, r3OuterTop - r2OuterBot, 217);
+      fillHatchedWall(passageRight, r2OuterBot, wallThick, r3OuterTop - r2OuterBot, 218);
+
+      // Room 3 walls (open top AND bottom passage)
+      fillHatchedWall(roomLeft - wallThick, r3OuterTop, wallThick, r3OuterBot - r3OuterTop, 219);
+      fillHatchedWall(roomRight, r3OuterTop, wallThick, r3OuterBot - r3OuterTop, 220);
+      fillHatchedWall(roomLeft, r3OuterTop, passageLeft - roomLeft, wallThick, 221);
+      fillHatchedWall(passageRight, r3OuterTop, roomRight - passageRight, wallThick, 222);
+      fillHatchedWall(roomLeft, room3Top - wallFaceH, passageLeft - roomLeft, wallFaceH, 223, 0.42);
+      fillHatchedWall(passageRight, room3Top - wallFaceH, roomRight - passageRight, wallFaceH, 224, 0.42);
+      fillHatchedWall(roomLeft, room3Bottom, passageLeft - roomLeft, wallThick, 225);
+      fillHatchedWall(passageRight, room3Bottom, roomRight - passageRight, wallThick, 226);
+
+      // Hallway 3 side walls
+      fillHatchedWall(passageLeft - wallThick, r3OuterBot, wallThick, r4OuterTop - r3OuterBot, 227);
+      fillHatchedWall(passageRight, r3OuterBot, wallThick, r4OuterTop - r3OuterBot, 228);
+
+      // Room 4 walls (open top passage, enclosed bottom)
+      fillHatchedWall(roomLeft - wallThick, r4OuterTop, wallThick, r4OuterBot - r4OuterTop, 229);
+      fillHatchedWall(roomRight, r4OuterTop, wallThick, r4OuterBot - r4OuterTop, 230);
+      fillHatchedWall(roomLeft, r4OuterTop, passageLeft - roomLeft, wallThick, 231);
+      fillHatchedWall(passageRight, r4OuterTop, roomRight - passageRight, wallThick, 232);
+      fillHatchedWall(roomLeft, room4Top - wallFaceH, passageLeft - roomLeft, wallFaceH, 233, 0.42);
+      fillHatchedWall(passageRight, room4Top - wallFaceH, roomRight - passageRight, wallFaceH, 234, 0.42);
+      fillHatchedWall(roomLeft, room4Bottom, roomRight - roomLeft, wallThick, 235);
+
+      // 3. Static Ink Outlines
+      octx.strokeStyle = '#261810';
+      octx.lineWidth = 2.2;
+
+      // Room 1 outline
+      sketchLine(octx, roomLeft - wallThick, r1OuterTop, roomRight + wallThick, r1OuterTop, 301, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r1OuterTop, roomLeft - wallThick, r1OuterBot, 302, 0.9);
+      sketchLine(octx, roomRight + wallThick, r1OuterTop, roomRight + wallThick, r1OuterBot, 303, 0.9);
+      sketchLine(octx, roomLeft, room1Top - wallFaceH, roomRight, room1Top - wallFaceH, 304, 0.9);
+      sketchLine(octx, roomLeft, room1Top, roomRight, room1Top, 305, 0.9);
+      sketchLine(octx, roomLeft, room1Top - wallFaceH, roomLeft, room1Bottom, 306, 0.9);
+      sketchLine(octx, roomRight, room1Top - wallFaceH, roomRight, room1Bottom, 307, 0.9);
+      sketchLine(octx, roomLeft, room1Bottom, passageLeft, room1Bottom, 308, 0.9);
+      sketchLine(octx, passageRight, room1Bottom, roomRight, room1Bottom, 309, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r1OuterBot, passageLeft - wallThick, r1OuterBot, 310, 0.9);
+      sketchLine(octx, passageRight + wallThick, r1OuterBot, roomRight + wallThick, r1OuterBot, 311, 0.9);
+
+      // Hallway 1 outline
+      sketchLine(octx, passageLeft - wallThick, r1OuterBot, passageLeft - wallThick, r2OuterTop, 312, 0.9);
+      sketchLine(octx, passageRight + wallThick, r1OuterBot, passageRight + wallThick, r2OuterTop, 313, 0.9);
+      sketchLine(octx, passageLeft, room1Bottom, passageLeft, room2Top, 314, 0.9);
+      sketchLine(octx, passageRight, room1Bottom, passageRight, room2Top, 315, 0.9);
+
+      // Room 2 outline (top & bottom passage)
+      sketchLine(octx, roomLeft - wallThick, r2OuterTop, passageLeft - wallThick, r2OuterTop, 316, 0.9);
+      sketchLine(octx, passageRight + wallThick, r2OuterTop, roomRight + wallThick, r2OuterTop, 317, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r2OuterTop, roomLeft - wallThick, r2OuterBot, 318, 0.9);
+      sketchLine(octx, roomRight + wallThick, r2OuterTop, roomRight + wallThick, r2OuterBot, 319, 0.9);
+      sketchLine(octx, roomLeft, room2Top - wallFaceH, passageLeft, room2Top - wallFaceH, 320, 0.9);
+      sketchLine(octx, passageRight, room2Top - wallFaceH, roomRight, room2Top - wallFaceH, 321, 0.9);
+      sketchLine(octx, roomLeft, room2Top, passageLeft, room2Top, 322, 0.9);
+      sketchLine(octx, passageRight, room2Top, roomRight, room2Top, 323, 0.9);
+      sketchLine(octx, roomLeft, room2Top - wallFaceH, roomLeft, room2Bottom, 324, 0.9);
+      sketchLine(octx, roomRight, room2Top - wallFaceH, roomRight, room2Bottom, 325, 0.9);
+      sketchLine(octx, roomLeft, room2Bottom, passageLeft, room2Bottom, 326, 0.9);
+      sketchLine(octx, passageRight, room2Bottom, roomRight, room2Bottom, 327, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r2OuterBot, passageLeft - wallThick, r2OuterBot, 328, 0.9);
+      sketchLine(octx, passageRight + wallThick, r2OuterBot, roomRight + wallThick, r2OuterBot, 329, 0.9);
+
+      // Hallway 2 outline
+      sketchLine(octx, passageLeft - wallThick, r2OuterBot, passageLeft - wallThick, r3OuterTop, 330, 0.9);
+      sketchLine(octx, passageRight + wallThick, r2OuterBot, passageRight + wallThick, r3OuterTop, 331, 0.9);
+      sketchLine(octx, passageLeft, room2Bottom, passageLeft, room3Top, 332, 0.9);
+      sketchLine(octx, passageRight, room2Bottom, passageRight, room3Top, 333, 0.9);
+
+      // Room 3 outline (top & bottom passage)
+      sketchLine(octx, roomLeft - wallThick, r3OuterTop, passageLeft - wallThick, r3OuterTop, 334, 0.9);
+      sketchLine(octx, passageRight + wallThick, r3OuterTop, roomRight + wallThick, r3OuterTop, 335, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r3OuterTop, roomLeft - wallThick, r3OuterBot, 336, 0.9);
+      sketchLine(octx, roomRight + wallThick, r3OuterTop, roomRight + wallThick, r3OuterBot, 337, 0.9);
+      sketchLine(octx, roomLeft, room3Top - wallFaceH, passageLeft, room3Top - wallFaceH, 338, 0.9);
+      sketchLine(octx, passageRight, room3Top - wallFaceH, roomRight, room3Top - wallFaceH, 339, 0.9);
+      sketchLine(octx, roomLeft, room3Top, passageLeft, room3Top, 340, 0.9);
+      sketchLine(octx, passageRight, room3Top, roomRight, room3Top, 341, 0.9);
+      sketchLine(octx, roomLeft, room3Top - wallFaceH, roomLeft, room3Bottom, 342, 0.9);
+      sketchLine(octx, roomRight, room3Top - wallFaceH, roomRight, room3Bottom, 343, 0.9);
+      sketchLine(octx, roomLeft, room3Bottom, passageLeft, room3Bottom, 344, 0.9);
+      sketchLine(octx, passageRight, room3Bottom, roomRight, room3Bottom, 345, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r3OuterBot, passageLeft - wallThick, r3OuterBot, 346, 0.9);
+      sketchLine(octx, passageRight + wallThick, r3OuterBot, roomRight + wallThick, r3OuterBot, 347, 0.9);
+
+      // Hallway 3 outline
+      sketchLine(octx, passageLeft - wallThick, r3OuterBot, passageLeft - wallThick, r4OuterTop, 348, 0.9);
+      sketchLine(octx, passageRight + wallThick, r3OuterBot, passageRight + wallThick, r4OuterTop, 349, 0.9);
+      sketchLine(octx, passageLeft, room3Bottom, passageLeft, room4Top, 350, 0.9);
+      sketchLine(octx, passageRight, room3Bottom, passageRight, room4Top, 351, 0.9);
+
+      // Room 4 outline
+      sketchLine(octx, roomLeft - wallThick, r4OuterTop, passageLeft - wallThick, r4OuterTop, 352, 0.9);
+      sketchLine(octx, passageRight + wallThick, r4OuterTop, roomRight + wallThick, r4OuterTop, 353, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r4OuterTop, roomLeft - wallThick, r4OuterBot, 354, 0.9);
+      sketchLine(octx, roomRight + wallThick, r4OuterTop, roomRight + wallThick, r4OuterBot, 355, 0.9);
+      sketchLine(octx, roomLeft, room4Top - wallFaceH, passageLeft, room4Top - wallFaceH, 356, 0.9);
+      sketchLine(octx, passageRight, room4Top - wallFaceH, roomRight, room4Top - wallFaceH, 357, 0.9);
+      sketchLine(octx, roomLeft, room4Top, passageLeft, room4Top, 358, 0.9);
+      sketchLine(octx, passageRight, room4Top, roomRight, room4Top, 359, 0.9);
+      sketchLine(octx, roomLeft, room4Top - wallFaceH, roomLeft, room4Bottom, 360, 0.9);
+      sketchLine(octx, roomRight, room4Top - wallFaceH, roomRight, room4Bottom, 361, 0.9);
+      sketchLine(octx, roomLeft, room4Bottom, roomRight, room4Bottom, 362, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r4OuterBot, roomRight + wallThick, r4OuterBot, 363, 0.9);
+    }
+
+    cachedContinuousWorld = { canvas: off, dpr, width: cfg.worldWidth, height: cfg.worldHeight, boilOn };
+    cachedContinuousWorldFrames[boilFrame] = cachedContinuousWorld;
+  }
+
+  ctx.drawImage(cachedContinuousWorld.canvas, 0, 0, cfg.worldWidth, cfg.worldHeight);
+}
+
+function drawPassageDoorAtY(
+  ctx: CanvasRenderingContext2D,
+  doorY: number,
+  passageLeft: number,
+  passageRight: number,
+  secretAnim: number,
+  seedOffset: number,
+  isLocked = false
+) {
+  const wallThick = 14;
+  const closedFrac = Math.max(0, Math.min(1, 1 - secretAnim));
+  if (closedFrac <= 0.01) return;
+
+  ctx.save();
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.2;
+
+  if (closedFrac >= 0.985) {
+    const w = passageRight - passageLeft;
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(passageLeft, doorY, w, wallThick);
+    drawHatchRect(ctx, passageLeft, doorY, w, wallThick, 7, 515 + seedOffset, 'rgba(38, 24, 16,0.22)');
+    sketchLine(ctx, passageLeft, doorY, passageRight, doorY, 531 + seedOffset, 0.8);
+    sketchLine(ctx, passageLeft, doorY + wallThick, passageRight, doorY + wallThick, 532 + seedOffset, 0.8);
+
+    if (isLocked) {
+      const mx = (passageLeft + passageRight) / 2;
+      const my = doorY + wallThick / 2;
+      const lBoil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
+      const lShift = lBoil === 1 ? 0.5 : lBoil === 2 ? -0.5 : 0;
+      ctx.save();
+      ctx.translate(lShift, -lShift * 0.5);
+      ctx.fillStyle = '#fffef8';
+      ctx.strokeStyle = '#261810';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.arc(mx, my - 3.5, 4.2, Math.PI, 0, false);
+      ctx.stroke();
+
+      traceSketchRoundRect(ctx, mx - 6.5, my - 3, 13, 10, 2, 540 + seedOffset, 0.7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#261810';
+      ctx.beginPath();
+      ctx.arc(mx, my + 2, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  const halfSpan = (passageRight - passageLeft) / 2;
+  const doorW = halfSpan * closedFrac;
+
+  const drawDoorWing = (x: number, w: number, seedBase: number) => {
+    if (w < 1.5) return;
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(x, doorY, w, wallThick);
+    drawHatchRect(ctx, x, doorY, w, wallThick, 7, seedBase + 10, 'rgba(38, 24, 16,0.22)');
+
+    sketchLine(ctx, x, doorY, x + w, doorY, seedBase + 31, 0.8);
+    sketchLine(ctx, x, doorY + wallThick, x + w, doorY + wallThick, seedBase + 32, 0.8);
+    const innerEdge = x === passageLeft ? x + w : x;
+    sketchLine(ctx, innerEdge, doorY, innerEdge, doorY + wallThick, seedBase + 33, 0.7);
+  };
+
+  drawDoorWing(passageLeft, doorW, 510 + seedOffset);
+  drawDoorWing(passageRight - doorW, doorW, 520 + seedOffset);
+  ctx.restore();
+}
+
+export function drawRoomRimsAndPassage(
+  ctx: CanvasRenderingContext2D,
+  cfg: WorldConfig,
+  _door1Open: boolean,
+  door1Anim: number,
+  _door2Open = false,
+  door2Anim = 0,
+  door1Locked = false,
+  door2Locked = false,
+  door3Anim = 0,
+  door3Locked = false
+) {
+  drawPassageDoorAtY(ctx, cfg.room1Bottom, cfg.passageLeft, cfg.passageRight, door1Anim, 0, door1Locked);
+  drawPassageDoorAtY(ctx, cfg.room2Bottom, cfg.passageLeft, cfg.passageRight, door2Anim, 100, door2Locked);
+  drawPassageDoorAtY(ctx, cfg.room3Bottom, cfg.passageLeft, cfg.passageRight, door3Anim, 200, door3Locked);
+}
+
+export function drawMoveRipples(ctx: CanvasRenderingContext2D, ripples: MoveRipple[]) {
+  if (ripples.length === 0) return;
+  ctx.save();
+  for (const r of ripples) {
+    const t = r.age / 0.48;
+    const alpha = Math.max(0, 1 - t);
+    const radius = 5 + t * 18;
+    ctx.strokeStyle = `rgba(38, 24, 16, ${alpha * 0.45})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(r.x, r.y, radius, radius * 0.65, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function traceRoundedPolygon(
+  ctx: CanvasRenderingContext2D,
+  pts: { x: number; y: number }[],
+  radius: number,
+  boilSeed = 0
+) {
+  const n = pts.length;
+  if (n < 3) return;
+  const boilOn = boilSeed > 0 && isLineBoilEnabled();
+  const boil = boilOn ? getLineBoilFrame() : 0;
+  const rand = boilOn ? seededRand(boilSeed + boil * 97) : null;
+  const effPts = rand
+    ? pts.map((p) => ({
+        x: p.x + (rand() - 0.5) * 2.8,
+        y: p.y + (rand() - 0.5) * 2.8,
+      }))
+    : pts;
+
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const prev = effPts[(i - 1 + n) % n];
+    const curr = effPts[i];
+    const next = effPts[(i + 1) % n];
+
+    const v1x = prev.x - curr.x;
+    const v1y = prev.y - curr.y;
+    const d1 = Math.hypot(v1x, v1y) || 1;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const d2 = Math.hypot(v2x, v2y) || 1;
+
+    const r = Math.min(radius, d1 * 0.44, d2 * 0.44);
+    const p1x = curr.x + (v1x / d1) * r;
+    const p1y = curr.y + (v1y / d1) * r;
+    const p2x = curr.x + (v2x / d2) * r;
+    const p2y = curr.y + (v2y / d2) * r;
+
+    if (i === 0) {
+      ctx.moveTo(p1x, p1y);
+    } else {
+      ctx.lineTo(p1x, p1y);
+    }
+    ctx.quadraticCurveTo(curr.x, curr.y, p2x, p2y);
+  }
+  ctx.closePath();
+}
+
+export function drawWordOutline(
+  ctx: CanvasRenderingContext2D,
+  group: WordGroup,
+  cfg: WorldConfig,
+  options: {
+    time: number;
+    scaleMultiplier?: number;
+    scalePivot?: { x: number; y: number } | null;
+    tiltAngle?: number;
+    tiltPivot?: { x: number; y: number } | null;
+    fatProgress?: number;
+    droopOffset?: number;
+    cardFade?: number;
+    strokeColor?: string;
+  }
+) {
+  if (!group.isWord || group.tiles.length < 2) return;
+  const {
+    time,
+    scaleMultiplier = 1,
+    scalePivot = null,
+    tiltAngle = 0,
+    tiltPivot = null,
+    fatProgress = 0,
+    droopOffset = 0,
+    cardFade = 0,
+    strokeColor = 'rgba(38, 24, 16, 0.58)',
+  } = options;
+  if (cardFade >= 0.96) return;
+
+  const baseChain = group.tiles
+    .filter((t) => !isToneChar(t.char))
+    .sort((a, b) => a.vx - b.vx);
+  if (baseChain.length === 0) return;
+
+  const tones = group.tiles.filter((t) => isToneChar(t.char));
+  const pad = 7;
+
+  ctx.save();
+  if (cardFade > 0.01) {
+    ctx.globalAlpha = Math.max(0, 1 - cardFade);
+  }
+
+  if (scaleMultiplier !== 1 && scalePivot) {
+    ctx.translate(scalePivot.x, scalePivot.y);
+    ctx.scale(scaleMultiplier, scaleMultiplier);
+    ctx.translate(-scalePivot.x, -scalePivot.y);
+  }
+  if (tiltAngle !== 0 && tiltPivot) {
+    ctx.translate(tiltPivot.x, tiltPivot.y);
+    ctx.rotate(tiltAngle);
+    ctx.translate(-tiltPivot.x, -tiltPivot.y);
+  }
+
+  // Unified plump "ú" gets a matching rounded capsule halo
+  if (group.isUSac && fatProgress > 0.02 && baseChain.length === 1 && tones.length === 1) {
+    const uTile = baseChain[0];
+    const toneTile = tones[0];
+    const topY = toneTile.vy - uTile.z;
+    const botFaceY = uTile.vy - uTile.z + cfg.tileSize;
+    const baseFaceH = Math.max(cfg.tileSize, botFaceY - topY);
+    const cx = uTile.vx + cfg.tileSize / 2;
+    const cy = topY + baseFaceH / 2;
+    const swellW = cfg.tileSize * (1 + fatProgress * 0.48) + pad * 2;
+    const swellH = baseFaceH * (1 + fatProgress * 0.16) + cfg.tileDepth + pad * 2;
+    const roundR = Math.min(swellW, swellH) * 0.47 * fatProgress + 6 * (1 - fatProgress);
+
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 2;
+    traceSketchRoundRect(ctx, cx - swellW / 2, cy - swellH / 2, swellW, swellH, roundR, uTile.seed + 911, 1.3);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  const colTops: number[] = [];
+  const colBots: number[] = [];
+  for (const col of baseChain) {
+    const hostGlow = group.isQua ? Math.sin(time * 2.8 + col.seed * 0.08) * 2.5 : 0;
+    const matchedTone = tones.find(
+      (tn) =>
+        Math.abs(tn.x - col.x) <= 8 &&
+        Math.abs(col.y - TONE_STACK_OFFSET_Y - tn.y) <= 10
+    );
+    const topRef = matchedTone ? matchedTone.vy - matchedTone.z : col.vy - col.z;
+    colTops.push(topRef - hostGlow + droopOffset - pad);
+    colBots.push(col.vy - col.z - hostGlow + droopOffset + cfg.tileSize + cfg.tileDepth + pad);
+  }
+
+  const botY = Math.max(...colBots);
+  const pts: { x: number; y: number }[] = [];
+  pts.push({ x: baseChain[0].vx - pad, y: colTops[0] });
+
+  for (let i = 0; i < baseChain.length - 1; i++) {
+    if (Math.abs(colTops[i + 1] - colTops[i]) > 2) {
+      const stepX =
+        colTops[i + 1] < colTops[i]
+          ? baseChain[i + 1].vx - pad
+          : baseChain[i].vx + cfg.tileSize + pad;
+      pts.push({ x: stepX, y: colTops[i] });
+      pts.push({ x: stepX, y: colTops[i + 1] });
+    }
+  }
+
+  const lastX = baseChain[baseChain.length - 1].vx + cfg.tileSize + pad;
+  pts.push({ x: lastX, y: colTops[baseChain.length - 1] });
+  pts.push({ x: lastX, y: botY });
+  pts.push({ x: baseChain[0].vx - pad, y: botY });
+
+  const wordSeed = baseChain[0].seed + 733;
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 2;
+  traceRoundedPolygon(ctx, pts, 9, wordSeed);
+  ctx.stroke();
+
+  if (isLineBoilEnabled()) {
+    ctx.save();
+    ctx.globalAlpha *= 0.42;
+    ctx.lineWidth = 1.25;
+    traceRoundedPolygon(ctx, pts, 9, wordSeed + 199);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+export function drawBlockChainWordOutline(
+  ctx: CanvasRenderingContext2D,
+  cols: { x: number; topY: number; bottomY: number; width: number }[],
+  options: {
+    seed?: number;
+    pad?: number;
+    radius?: number;
+    strokeColor?: string;
+    lineWidth?: number;
+    alpha?: number;
+  } = {}
+) {
+  if (cols.length < 2) return;
+  const {
+    seed = 733,
+    pad = 8,
+    radius = 10,
+    strokeColor = 'rgba(38, 24, 16, 0.58)',
+    lineWidth = 2.1,
+    alpha = 1,
+  } = options;
+  if (alpha <= 0.01) return;
+
+  const sorted = [...cols].sort((a, b) => a.x - b.x);
+  const colTops = sorted.map((c) => c.topY - pad);
+  const botY = Math.max(...sorted.map((c) => c.bottomY + pad));
+
+  const pts: { x: number; y: number }[] = [];
+  pts.push({ x: sorted[0].x - pad, y: colTops[0] });
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    if (Math.abs(colTops[i + 1] - colTops[i]) > 2) {
+      const stepX =
+        colTops[i + 1] < colTops[i]
+          ? sorted[i + 1].x - pad
+          : sorted[i].x + sorted[i].width + pad;
+      pts.push({ x: stepX, y: colTops[i] });
+      pts.push({ x: stepX, y: colTops[i + 1] });
+    }
+  }
+
+  const last = sorted[sorted.length - 1];
+  const lastX = last.x + last.width + pad;
+  pts.push({ x: lastX, y: colTops[sorted.length - 1] });
+  pts.push({ x: lastX, y: botY });
+  pts.push({ x: sorted[0].x - pad, y: botY });
+
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = lineWidth;
+  traceRoundedPolygon(ctx, pts, radius, seed);
+  ctx.stroke();
+
+  if (isLineBoilEnabled()) {
+    ctx.save();
+    ctx.globalAlpha *= 0.42;
+    ctx.lineWidth = lineWidth * 0.62;
+    traceRoundedPolygon(ctx, pts, radius, seed + 199);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+export function drawWordAuraAndGlow(
+  ctx: CanvasRenderingContext2D,
+  group: WordGroup,
+  cfg: WorldConfig,
+  time: number
+) {
+  if (group.tiles.length === 0) return;
+
+  const minX = Math.min(...group.tiles.map((t) => t.vx));
+  const maxX = Math.max(...group.tiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...group.tiles.map((t) => t.vy - t.z));
+  const maxY = Math.max(
+    ...group.tiles.map((t) => t.vy - t.z + getTileTotalHeight(t.char, cfg))
+  );
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+
+  if (group.isQua) {
+    ctx.save();
+    const boilOn = isLineBoilEnabled();
+    const boil = getLineBoilFrame();
+    const w = maxX - minX;
+    const h = maxY - minY;
+    const breathe = 0.5 + 0.5 * Math.sin(time * 2.8);
+    const rayCount = 12;
+
+    ctx.strokeStyle = `rgba(38, 24, 16, ${0.34 + breathe * 0.22})`;
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < rayCount; i++) {
+      const rRand = boilOn ? seededRand(311 + i * 19 + boil * 61) : null;
+      const angJitter = rRand ? (rRand() - 0.5) * 0.08 : 0;
+      const lenJitter = rRand ? (rRand() - 0.5) * 3.4 : 0;
+      const ang = (Math.PI * 2 * i) / rayCount + angJitter;
+      const rx = w / 2 + 12;
+      const ry = h / 2 + 11;
+      const len = (i % 2 === 0 ? 11.5 : 7.5) + breathe * 3.5 + lenJitter;
+      sketchLine(
+        ctx,
+        cx + Math.cos(ang) * rx,
+        cy + Math.sin(ang) * ry,
+        cx + Math.cos(ang) * (rx + len),
+        cy + Math.sin(ang) * (ry + len),
+        410 + i * 17,
+        0.85,
+        false
+      );
+    }
+    ctx.restore();
+  }
+}
+
+export function drawTileMotionBlur(
+  ctx: CanvasRenderingContext2D,
+  tile: LetterTile,
+  cfg: WorldConfig
+) {
+  if (tile.trail.length === 0) return;
+  const { tileSize } = cfg;
+  const faceH = getTileTopHeight(tile.char, cfg);
+  const depth = getTileDepth(tile.char, cfg);
+
+  ctx.save();
+  const count = tile.trail.length;
+  for (let i = 0; i < count; i++) {
+    const pt = tile.trail[i];
+    const progress = (i + 1) / (count + 1);
+    const alpha = progress * 0.22;
+    const dy = pt.y - pt.z;
+
+    ctx.fillStyle = `rgba(38, 24, 16, ${alpha * 0.25})`;
+    ctx.fillRect(pt.x, dy, tileSize, faceH + depth);
+
+    ctx.strokeStyle = `rgba(38, 24, 16, ${alpha * 0.6})`;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(pt.x, dy, tileSize, faceH);
+  }
+  ctx.restore();
+}
+
+export function draw25DTileShadow(
+  ctx: CanvasRenderingContext2D,
+  tile: LetterTile,
+  cfg: WorldConfig,
+  options: {
+    isHovered: boolean;
+    isDragging: boolean;
+    isAttachedTone?: boolean;
+    fatProgress?: number;
+    fatOffsetY?: number;
+    scaleMultiplier?: number;
+    scalePivot?: { x: number; y: number } | null;
+    tiltAngle?: number;
+    droopY?: number;
+    cardFade?: number;
+  }
+) {
+  const { tileSize } = cfg;
+  const {
+    isHovered,
+    isDragging,
+    isAttachedTone = false,
+    fatProgress = 0,
+    fatOffsetY = 0,
+    scaleMultiplier = 1,
+    scalePivot = null,
+    tiltAngle = 0,
+    droopY = 0,
+    cardFade = 0,
+  } = options;
+
+  if (isAttachedTone || cardFade >= 0.98) return;
+
+  const isTone = isToneChar(tile.char);
+  const faceH = getTileTopHeight(tile.char, cfg);
+  const depth = getTileDepth(tile.char, cfg);
+  const hoverLift = isHovered && !isDragging ? 3 : 0;
+  const lift = tile.z + hoverLift;
+  const shadowScale = Math.max(0.76, 1 - lift * 0.008);
+  const fatX = 1 + fatProgress * 0.34;
+  const fatY = 1 + fatProgress * 0.3;
+
+  const rawSx = tile.vx + tileSize / 2 + Math.sin(tiltAngle) * 10;
+  const rawSy = tile.vy + faceH + depth - 2 + lift * 0.25 + fatOffsetY + droopY * 0.65;
+  const sx =
+    scalePivot && scaleMultiplier !== 1
+      ? scalePivot.x + (rawSx - scalePivot.x) * scaleMultiplier
+      : rawSx;
+  const sy =
+    scalePivot && scaleMultiplier !== 1
+      ? scalePivot.y + (rawSy - scalePivot.y) * scaleMultiplier
+      : rawSy;
+
+  ctx.save();
+  if (cardFade > 0.01) {
+    ctx.globalAlpha = Math.max(0, 1 - cardFade);
+  }
+  ctx.fillStyle = isDragging ? 'rgba(38, 24, 16, 0.13)' : 'rgba(38, 24, 16, 0.18)';
+  ctx.beginPath();
+  ctx.ellipse(
+    sx,
+    sy,
+    tileSize * 0.48 * shadowScale * fatX * scaleMultiplier,
+    (isTone ? 5.5 : 8.5) * shadowScale * fatY * scaleMultiplier,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+  ctx.restore();
+}
+
+export function draw25DTile(
+  ctx: CanvasRenderingContext2D,
+  tile: LetterTile,
+  cfg: WorldConfig,
+  options: {
+    isTaCharacter: boolean;
+    isHovered: boolean;
+    isDragging: boolean;
+    isReplaceTarget: boolean;
+    isInsertTarget: boolean;
+    isQuaGlow: boolean;
+    isAttachedTone?: boolean;
+    skipShadow?: boolean;
+    glowPhaseSeed?: number;
+    auRedIntensity?: number;
+    otRedIntensity?: number;
+    uaYellowIntensity?: number;
+    fatProgress?: number;
+    fatOffsetY?: number;
+    scaleMultiplier?: number;
+    scalePivot?: { x: number; y: number } | null;
+    tiltAngle?: number;
+    tiltPivot?: { x: number; y: number } | null;
+    droopY?: number;
+    scaleYMultiplier?: number;
+    cardFade?: number;
+    scorchIntensity?: number;
+    scorchDirX?: number;
+    scorchDirY?: number;
+    time: number;
+  }
+) {
+  const { tileSize } = cfg;
+  const {
+    isTaCharacter,
+    isHovered,
+    isDragging,
+    isReplaceTarget,
+    isInsertTarget,
+    isQuaGlow,
+    isAttachedTone = false,
+    skipShadow = false,
+    glowPhaseSeed,
+    auRedIntensity = 0,
+    otRedIntensity = 0,
+    uaYellowIntensity = 0,
+    fatProgress = 0,
+    fatOffsetY = 0,
+    scaleMultiplier = 1,
+    scalePivot = null,
+    tiltAngle = 0,
+    tiltPivot = null,
+    droopY = 0,
+    scaleYMultiplier = 1,
+    cardFade = 0,
+    scorchIntensity = 0,
+    scorchDirX = 0,
+    scorchDirY = 0,
+    time,
+  } = options;
+
+  if (cardFade >= 0.98) return;
+
+  const isTone = isToneChar(tile.char);
+  const faceH = getTileTopHeight(tile.char, cfg);
+  const depth = isAttachedTone ? 0 : getTileDepth(tile.char, cfg);
+
+  const hoverLift = isHovered && !isDragging ? 3 : 0;
+  const glowFloat = isQuaGlow
+    ? Math.sin(time * 2.8 + (glowPhaseSeed ?? tile.seed) * 0.08) * 2.5
+    : 0;
+
+  const drawX = tile.vx;
+  const drawY = tile.vy - tile.z - hoverLift - glowFloat + fatOffsetY + droopY;
+
+  const auT = Math.max(0, Math.min(1, auRedIntensity));
+  const otT = Math.max(0, Math.min(1, otRedIntensity));
+  const yellowT = Math.max(0, Math.min(1, uaYellowIntensity));
+  const burnT = Math.max(0, Math.min(1, scorchIntensity));
+  const firePulse =
+    otT > 0.01 || burnT > 0.01 ? 0.5 + 0.5 * Math.sin(time * 11 + tile.seed * 0.25) : 0;
+
+  const lerpAu = (a: number, b: number) => Math.round(a + (b - a) * auT);
+  const lerpOt = (a: number, b: number) => Math.round(a + (b - a) * otT);
+  const lerpYel = (a: number, b: number) => Math.round(a + (b - a) * yellowT);
+  const lerpBurn = (a: number, b: number) => Math.round(a + (b - a) * burnT);
+
+  const makeOtFireGrad = (x0: number, y0: number, y1: number) => {
+    const grad = ctx.createLinearGradient(x0, y0, x0, y1);
+    grad.addColorStop(
+      0,
+      `rgb(${lerpOt(38, 220)}, ${lerpOt(24, Math.round(34 + firePulse * 14))}, ${lerpOt(16, 20)})`
+    );
+    grad.addColorStop(
+      0.52,
+      `rgb(${lerpOt(38, 244)}, ${lerpOt(24, Math.round(98 + firePulse * 24))}, ${lerpOt(16, 14)})`
+    );
+    grad.addColorStop(
+      1,
+      `rgb(${lerpOt(38, 234)}, ${lerpOt(24, Math.round(168 + firePulse * 18))}, ${lerpOt(16, 12)})`
+    );
+    return grad;
+  };
+
+  const makeBurnGrad = () => {
+    const dLen = Math.hypot(scorchDirX, scorchDirY) || 1;
+    const ux = scorchDirX / dLen;
+    const uy = scorchDirY / dLen;
+    const bCx = drawX + tileSize / 2;
+    const bCy = drawY + faceH / 2;
+    const span = tileSize * 0.65;
+    const grad = ctx.createLinearGradient(
+      bCx + ux * span,
+      bCy + uy * span,
+      bCx - ux * span,
+      bCy - uy * span
+    );
+    grad.addColorStop(
+      0,
+      `rgb(${lerpBurn(38, 238)}, ${lerpBurn(24, Math.round(115 + firePulse * 25))}, ${lerpBurn(16, 16)})`
+    );
+    grad.addColorStop(
+      0.48,
+      `rgb(${lerpBurn(38, 198)}, ${lerpBurn(24, 42)}, ${lerpBurn(16, 16)})`
+    );
+    grad.addColorStop(1, `rgb(${lerpBurn(38, 38)}, ${lerpBurn(24, 22)}, ${lerpBurn(16, 18)})`);
+    return grad;
+  };
+
+  const inkColor: string | CanvasGradient =
+    otT > 0.01
+      ? makeOtFireGrad(drawX, drawY, drawY + faceH)
+      : burnT > 0.01
+        ? makeBurnGrad()
+        : auT > 0.01
+          ? `rgb(${lerpAu(38, 198)}, ${lerpAu(24, 28)}, ${lerpAu(16, 28)})`
+          : yellowT > 0.01
+            ? `rgb(${lerpYel(38, 146)}, ${lerpYel(24, 98)}, ${lerpYel(16, 8)})`
+            : '#261810';
+  const letterColor: string | CanvasGradient =
+    otT > 0.01
+      ? makeOtFireGrad(drawX, drawY + 6, drawY + faceH - 6)
+      : burnT > 0.01
+        ? makeBurnGrad()
+        : auT > 0.01
+          ? `rgb(${lerpAu(38, 212)}, ${lerpAu(24, 24)}, ${lerpAu(16, 24)})`
+          : yellowT > 0.01
+            ? `rgb(${lerpYel(38, 161)}, ${lerpYel(24, 108)}, ${lerpYel(16, 10)})`
+            : '#261810';
+
+  // White tile parts always stay pure white; color effects apply only to black/gray ink & hatching
+  const faceColor = isReplaceTarget ? '#f2efe0' : '#fffef8';
+
+  const hatchColor =
+    otT > 0.01
+      ? `rgba(${lerpOt(38, 234)}, ${lerpOt(24, Math.round(88 + firePulse * 48))}, ${lerpOt(16, 12)}, 0.56)`
+      : burnT > 0.01
+        ? `rgba(${lerpBurn(38, 214)}, ${lerpBurn(24, Math.round(68 + firePulse * 30))}, ${lerpBurn(16, 16)}, ${0.35 + burnT * 0.22})`
+        : auT > 0.01
+          ? `rgba(${lerpAu(38, 198)}, ${lerpAu(24, 28)}, ${lerpAu(16, 28)}, 0.45)`
+          : yellowT > 0.01
+            ? `rgba(${lerpYel(38, 146)}, ${lerpYel(24, 98)}, ${lerpYel(16, 8)}, 0.5)`
+            : isTaCharacter
+              ? 'rgba(38, 24, 16, 0.5)'
+              : 'rgba(38, 24, 16, 0.35)';
+
+  ctx.save();
+  if (cardFade > 0.01) {
+    ctx.globalAlpha = Math.max(0, 1 - cardFade);
+  }
+
+  const fatX = 1 + fatProgress * 0.34;
+  const fatY = 1 + fatProgress * 0.3;
+
+  if (!skipShadow) {
+    draw25DTileShadow(ctx, tile, cfg, {
+      isHovered,
+      isDragging,
+      isAttachedTone,
+      fatProgress,
+      fatOffsetY,
+      scaleMultiplier,
+      scalePivot,
+      cardFade,
+    });
+  }
+
+  if (scaleMultiplier !== 1 && scalePivot) {
+    ctx.translate(scalePivot.x, scalePivot.y);
+    ctx.scale(scaleMultiplier, scaleMultiplier);
+    ctx.translate(-scalePivot.x, -scalePivot.y);
+  }
+  if (tiltAngle !== 0) {
+    const px = tiltPivot ? tiltPivot.x : drawX + tileSize / 2;
+    const py = tiltPivot ? tiltPivot.y : drawY + faceH + depth;
+    ctx.translate(px, py);
+    ctx.rotate(tiltAngle);
+    ctx.translate(-px, -py);
+  }
+
+  const cx = drawX + tileSize / 2;
+  const cy = drawY + faceH / 2;
+  const localScaleX = tile.scale * (scalePivot ? 1 : scaleMultiplier) * fatX;
+  const localScaleY = tile.scale * (scalePivot ? 1 : scaleMultiplier) * fatY * scaleYMultiplier;
+  if (localScaleX !== 1 || localScaleY !== 1) {
+    ctx.translate(cx, cy);
+    ctx.scale(localScaleX, localScaleY);
+    ctx.translate(-cx, -cy);
+  }
+
+  if (fatProgress > 0.02) {
+    const roundR = Math.min(tileSize, faceH) * 0.48 * fatProgress;
+    // Chubby rounded 2.5D bottom skirt
+    if (depth > 0) {
+      ctx.save();
+      traceSketchRoundRect(ctx, drawX, drawY + depth, tileSize, faceH, roundR, tile.seed + 131, 1.0);
+      ctx.fillStyle = '#fffef8';
+      ctx.fill();
+      ctx.clip();
+      drawHatchRect(
+        ctx,
+        drawX,
+        drawY + faceH * 0.45,
+        tileSize,
+        faceH * 0.6 + depth,
+        6,
+        tile.seed + 50,
+        hatchColor
+      );
+      ctx.restore();
+
+      ctx.strokeStyle = inkColor;
+      ctx.lineWidth = 1.9;
+      traceSketchRoundRect(ctx, drawX, drawY + depth, tileSize, faceH, roundR, tile.seed + 131, 1.0);
+      ctx.stroke();
+    }
+
+    // Chubby rounded top face
+    ctx.fillStyle = faceColor;
+    traceSketchRoundRect(ctx, drawX, drawY, tileSize, faceH, roundR, tile.seed + 141, 1.05);
+    ctx.fill();
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = isDragging || isReplaceTarget ? 2.5 : isTaCharacter ? 2.2 : 2.0;
+    ctx.stroke();
+
+    // Subtle cartoon plump highlight arc when round
+    if (fatProgress > 0.25) {
+      ctx.strokeStyle = `rgba(38, 24, 16, ${0.24 * fatProgress})`;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(drawX + tileSize * 0.34, drawY + faceH * 0.34, tileSize * 0.26, Math.PI * 1.08, Math.PI * 1.42);
+      ctx.stroke();
+    }
+  } else {
+    if (depth > 0) {
+      ctx.fillStyle = '#fffef8';
+      ctx.fillRect(drawX, drawY + faceH, tileSize, depth);
+      drawHatchRect(
+        ctx,
+        drawX,
+        drawY + faceH,
+        tileSize,
+        depth,
+        6,
+        tile.seed + 50,
+        hatchColor
+      );
+    }
+
+    ctx.fillStyle = faceColor;
+    ctx.fillRect(drawX, drawY, tileSize, faceH);
+
+    if (isTaCharacter) {
+      ctx.strokeStyle = 'rgba(38, 24, 16, 0.45)';
+      ctx.lineWidth = 1.2;
+      sketchLine(ctx, drawX + 5, drawY + 9, drawX + 5, drawY + 5, tile.seed + 151, 0.6, false);
+      sketchLine(ctx, drawX + 5, drawY + 5, drawX + 9, drawY + 5, tile.seed + 152, 0.6, false);
+      sketchLine(ctx, drawX + tileSize - 9, drawY + faceH - 5, drawX + tileSize - 5, drawY + faceH - 5, tile.seed + 153, 0.6, false);
+      sketchLine(ctx, drawX + tileSize - 5, drawY + faceH - 5, drawX + tileSize - 5, drawY + faceH - 9, tile.seed + 154, 0.6, false);
+    }
+
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = isDragging || isReplaceTarget ? 2.5 : isTaCharacter ? 2.2 : 1.9;
+    sketchRect(ctx, drawX, drawY, tileSize, faceH, tile.seed + 100, 1.0);
+    if (depth > 0) {
+      sketchLine(ctx, drawX, drawY + faceH, drawX, drawY + faceH + depth, tile.seed + 201, 0.85);
+      sketchLine(ctx, drawX + tileSize, drawY + faceH, drawX + tileSize, drawY + faceH + depth, tile.seed + 202, 0.85);
+      sketchLine(ctx, drawX, drawY + faceH + depth, drawX + tileSize, drawY + faceH + depth, tile.seed + 203, 0.95);
+    }
+  }
+
+  if (isReplaceTarget) {
+    ctx.save();
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([4, 4]);
+    sketchRect(ctx, drawX - 4, drawY - 4, tileSize + 8, faceH + 8, tile.seed + 303, 0.8, false);
+    ctx.fillStyle = '#261810';
+    ctx.font = '700 15px "Mynerve", cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('⇄', drawX + tileSize - 11, drawY + 12);
+    ctx.restore();
+  }
+
+  if (isInsertTarget) {
+    ctx.save();
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([3, 3]);
+    sketchRect(ctx, drawX - 3, drawY - 3, tileSize + 6, faceH + 6, tile.seed + 404, 0.7, false);
+    ctx.restore();
+  }
+
+  // Subtle 3-fps FBF hand-lettered micro-jitter on glyph inside each tile
+  const glyphBoilOn = isLineBoilEnabled();
+  const glyphBoil = glyphBoilOn ? getLineBoilFrame() : 0;
+  const gRand = glyphBoilOn ? seededRand(tile.seed + glyphBoil * 71 + 907) : null;
+  const gDx = gRand ? (gRand() - 0.5) * 1.5 : 0;
+  const gDy = gRand ? (gRand() - 0.5) * 1.5 : 0;
+  const gRot = gRand ? (gRand() - 0.5) * 0.055 : 0;
+
+  ctx.save();
+  ctx.translate(cx + gDx, cy + gDy);
+  if (gRot !== 0) ctx.rotate(gRot);
+  ctx.translate(-cx, -cy);
+
+  if (isTone) {
+    // Extract and center the exact acute accent glyph from 'á' in the original Mynerve font
+    ctx.fillStyle = letterColor;
+    ctx.font = '700 34px "Mynerve", cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    if (tile.char === '´') {
+      const mA = ctx.measureText('a');
+      const mAc = ctx.measureText('á');
+      const ascA = mA.actualBoundingBoxAscent || 16;
+      const ascAc = mAc.actualBoundingBoxAscent || 26;
+      if (ascAc > ascA + 3) {
+        const markMidAboveBase = (ascAc + ascA + 1.5) / 2;
+        const baseY = cy + markMidAboveBase;
+        const clipBot = Math.min(drawY + faceH - 2, baseY - ascA - 0.8);
+        if (clipBot > drawY + 2) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(drawX + 4, drawY + 2, tileSize - 8, clipBot - (drawY + 2));
+          ctx.clip();
+          ctx.fillText('á', cx, baseY);
+          ctx.restore();
+        }
+      } else {
+        const m = ctx.measureText(tile.char);
+        ctx.fillText(tile.char, cx, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+      }
+    } else {
+      const m = ctx.measureText(tile.char);
+      ctx.fillText(tile.char, cx, cy + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+    }
+  } else {
+    ctx.fillStyle = letterColor;
+    ctx.font =
+      fatProgress > 0.2
+        ? '900 34px "Mynerve", cursive'
+        : '700 32px "Mynerve", cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (fatProgress > 0.05) {
+      ctx.save();
+      ctx.translate(cx, cy + 5);
+      ctx.scale(1 + fatProgress * 0.22, 1 + fatProgress * 0.16);
+      ctx.lineWidth = 2.6 * fatProgress;
+      ctx.strokeStyle = letterColor;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(tile.char, 0, 0);
+      ctx.fillText(tile.char, 0, 0);
+      ctx.restore();
+    } else {
+      ctx.fillText(tile.char, cx, cy + 5);
+    }
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
+
+export function drawSnapPreview(
+  ctx: CanvasRenderingContext2D,
+  drag: DragState,
+  cfg: WorldConfig,
+  dragTileChar = 'a'
+) {
+  if (!drag.snap) return;
+  const { snap } = drag;
+  const { tileSize, tileDepth } = cfg;
+  const faceH = getTileTopHeight(dragTileChar, cfg);
+  const depth = snap.kind === 'stackTop' ? 0 : getTileDepth(dragTileChar, cfg);
+
+  ctx.save();
+  if (snap.kind === 'insert' && snap.gapX !== undefined) {
+    const lineX = snap.gapX;
+    const topY = snap.y - 6;
+    const botY = snap.y + tileSize + tileDepth + 6;
+
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(lineX, topY);
+    ctx.lineTo(lineX, botY);
+    ctx.stroke();
+
+    // Crisp "+" insert symbol badge between the two tiles (matching replace's "⇄")
+    ctx.setLineDash([]);
+    const badgeCy = snap.y - 12;
+    ctx.fillStyle = '#261810';
+    ctx.beginPath();
+    ctx.arc(lineX, badgeCy, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#fffef8';
+    ctx.font = '700 16px "Mynerve", cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('+', lineX, badgeCy + 1);
+  } else if (
+    snap.kind === 'attach' ||
+    snap.kind === 'stackTop' ||
+    snap.kind === 'stackBottom'
+  ) {
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.05)';
+    ctx.fillRect(snap.x, snap.y, tileSize, faceH + depth);
+    sketchRect(ctx, snap.x, snap.y, tileSize, faceH, 9501, 0.9, false);
+    if (depth > 0) {
+      sketchLine(ctx, snap.x, snap.y + faceH + depth, snap.x + tileSize, snap.y + faceH + depth, 9502, 0.8, false);
+    }
+  }
+  ctx.restore();
+}
+
+interface RichTextRun {
+  text: string;
+  bold: boolean;
+  isNum?: boolean;
+}
+
+function parseBoldRuns(text: string): RichTextRun[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  const runs: RichTextRun[] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    const isBold = part.startsWith('**') && part.endsWith('**') && part.length > 4;
+    const raw = isBold ? part.slice(2, -2) : part;
+    const segs = raw.split(/([0-9]+)/g);
+    for (const seg of segs) {
+      if (!seg) continue;
+      runs.push({ text: seg, bold: isBold, isNum: /^[0-9]+$/.test(seg) });
+    }
+  }
+  return runs;
+}
+
+function setRichRunFont(
+  ctx: CanvasRenderingContext2D,
+  bold: boolean,
+  fontSize: number,
+  isNum = false
+) {
+  if (isNum) {
+    ctx.font = `${bold ? 700 : 600} ${fontSize}px "Gluten", "Mynerve", cursive`;
+  } else {
+    ctx.font = bold
+      ? `400 ${fontSize}px "Mansalva", "Mynerve", cursive`
+      : `400 ${fontSize}px "Mynerve", cursive`;
+  }
+}
+
+function drawTextWithDigitFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  baseFont: string,
+  numFont: string,
+  align: 'left' | 'center' = 'left'
+) {
+  const segs = text.split(/([0-9]+)/g).filter(Boolean);
+  let totalW = 0;
+  for (const seg of segs) {
+    ctx.font = /^[0-9]+$/.test(seg) ? numFont : baseFont;
+    totalW += ctx.measureText(seg).width;
+  }
+  let curX = align === 'center' ? x - totalW / 2 : x;
+  const prevAlign = ctx.textAlign;
+  ctx.textAlign = 'left';
+  for (const seg of segs) {
+    ctx.font = /^[0-9]+$/.test(seg) ? numFont : baseFont;
+    ctx.fillText(seg, curX, y);
+    curX += ctx.measureText(seg).width;
+  }
+  ctx.textAlign = prevAlign;
+}
+
+function measureRichLine(
+  ctx: CanvasRenderingContext2D,
+  runs: RichTextRun[],
+  fontSize: number
+): number {
+  let total = 0;
+  for (const run of runs) {
+    setRichRunFont(ctx, run.bold, fontSize, run.isNum);
+    total += ctx.measureText(run.text).width;
+  }
+  return total;
+}
+
+function drawRichLineCentered(
+  ctx: CanvasRenderingContext2D,
+  runs: RichTextRun[],
+  cx: number,
+  cy: number,
+  fontSize: number
+) {
+  const totalW = measureRichLine(ctx, runs, fontSize);
+  let x = cx - totalW / 2;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (const run of runs) {
+    setRichRunFont(ctx, run.bold, fontSize, run.isNum);
+    ctx.fillText(run.text, x, cy);
+    x += ctx.measureText(run.text).width;
+  }
+}
+
+function wrapRichRuns(
+  ctx: CanvasRenderingContext2D,
+  runs: RichTextRun[],
+  fontSize: number,
+  maxLineW: number
+): RichTextRun[][] {
+  type Token = { kind: 'space'; text: string } | { kind: 'word'; parts: RichTextRun[] };
+  const tokens: Token[] = [];
+  let curWord: RichTextRun[] = [];
+
+  const flushWord = () => {
+    if (curWord.length > 0) {
+      tokens.push({ kind: 'word', parts: curWord });
+      curWord = [];
+    }
+  };
+
+  for (const run of runs) {
+    const pieces = run.text.split(/(\s+)/g);
+    for (const p of pieces) {
+      if (!p) continue;
+      if (/^\s+$/.test(p)) {
+        flushWord();
+        tokens.push({ kind: 'space', text: ' ' });
+      } else {
+        curWord.push({ text: p, bold: run.bold, isNum: run.isNum });
+      }
+    }
+  }
+  flushWord();
+
+  const lines: RichTextRun[][] = [];
+  let curLine: RichTextRun[] = [];
+  let curW = 0;
+  let pendingSpace = false;
+
+  setRichRunFont(ctx, false, fontSize, false);
+  const spaceW = ctx.measureText(' ').width;
+
+  for (const tok of tokens) {
+    if (tok.kind === 'space') {
+      if (curLine.length > 0) pendingSpace = true;
+      continue;
+    }
+    const wordW = measureRichLine(ctx, tok.parts, fontSize);
+    const addedW = (pendingSpace ? spaceW : 0) + wordW;
+    if (curLine.length > 0 && curW + addedW > maxLineW) {
+      lines.push(curLine);
+      curLine = [...tok.parts];
+      curW = wordW;
+      pendingSpace = false;
+    } else {
+      if (pendingSpace) {
+        curLine.push({ text: ' ', bold: false, isNum: false });
+        curW += spaceW;
+      }
+      curLine.push(...tok.parts);
+      curW += wordW;
+      pendingSpace = false;
+    }
+  }
+  if (curLine.length > 0) lines.push(curLine);
+  return lines.length > 0 ? lines : [runs];
+}
+
+interface FrameBubbleRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const activeFrameBubbleRects: FrameBubbleRect[] = [];
+
+export function beginSpeechBubbleFrame() {
+  activeFrameBubbleRects.length = 0;
+}
+
+function resolveBubblePlacement(
+  desiredBx: number,
+  desiredBy: number,
+  bw: number,
+  bh: number,
+  minTopY: number,
+  worldWidth?: number
+): { x: number; y: number } {
+  const GAP = 10;
+  let bx = desiredBx;
+  let by = Math.max(minTopY, desiredBy);
+
+  const overlaps = (x: number, y: number, r: FrameBubbleRect) =>
+    x < r.x + r.w + GAP && x + bw + GAP > r.x && y < r.y + r.h + GAP && y + bh + GAP > r.y;
+
+  // First pass: if an overlapping bubble is primarily to the left/right (small edge graze),
+  // nudge horizontally so bubbles sit side-by-side without lifting a bubble high off its word.
+  if (typeof worldWidth === 'number') {
+    const minX = 16;
+    const maxX = Math.max(minX, worldWidth - bw - 16);
+    for (let i = 0; i < activeFrameBubbleRects.length; i++) {
+      const r = activeFrameBubbleRects[i];
+      if (!overlaps(bx, by, r)) continue;
+      const candLeft = r.x - bw - GAP;
+      const candRight = r.x + r.w + GAP;
+      const myCenter = bx + bw / 2;
+      const rCenter = r.x + r.w / 2;
+      const horizOverlap = Math.min(bx + bw, r.x + r.w) - Math.max(bx, r.x);
+      const canNudgeSide = horizOverlap <= Math.min(bw, r.w) * 0.45;
+      if (!canNudgeSide) continue;
+
+      const tryOrder = myCenter <= rCenter ? [candLeft, candRight] : [candRight, candLeft];
+      for (const candX of tryOrder) {
+        if (candX < minX || candX > maxX) continue;
+        if (Math.abs(candX - bx) > 180) continue;
+        const hitsAny = activeFrameBubbleRects.some((other) => overlaps(candX, by, other));
+        if (!hitsAny) {
+          bx = candX;
+          activeFrameBubbleRects.push({ x: bx, y: by, w: bw, h: bh });
+          return { x: bx, y: by };
+        }
+      }
+    }
+  }
+
+  // Vertical stacking pass when side-by-side isn't possible
+  for (let iter = 0; iter < 16; iter++) {
+    let collided: FrameBubbleRect | null = null;
+    for (let i = 0; i < activeFrameBubbleRects.length; i++) {
+      const r = activeFrameBubbleRects[i];
+      if (overlaps(bx, by, r)) {
+        collided = r;
+        break;
+      }
+    }
+    if (!collided) break;
+    const nextBy = collided.y - bh - GAP;
+    if (nextBy >= minTopY) {
+      by = nextBy;
+    } else {
+      by = collided.y + collided.h + GAP;
+      break;
+    }
+  }
+
+  // Secondary safety pass in case stacking below collided with another lower bubble
+  for (let iter = 0; iter < 12; iter++) {
+    let collided: FrameBubbleRect | null = null;
+    for (let i = 0; i < activeFrameBubbleRects.length; i++) {
+      const r = activeFrameBubbleRects[i];
+      if (overlaps(bx, by, r)) {
+        collided = r;
+        break;
+      }
+    }
+    if (!collided) break;
+    by = collided.y + collided.h + GAP;
+  }
+
+  activeFrameBubbleRects.push({ x: bx, y: by, w: bw, h: bh });
+  return { x: bx, y: by };
+}
+
+function resolveBubbleY(
+  bx: number,
+  desiredBy: number,
+  bw: number,
+  bh: number,
+  minTopY: number
+): number {
+  return resolveBubblePlacement(bx, desiredBy, bw, bh, minTopY).y;
+}
+
+export function drawSpeechBubble(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  text: string,
+  popProgress: number,
+  time = 0,
+  minTopY = 12
+) {
+  if (tiles.length === 0 || popProgress <= 0.01) return;
+
+  const minX = Math.min(...tiles.map((t) => t.vx));
+  const maxX = Math.max(...tiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...tiles.map((t) => t.vy - t.z));
+  const maxY = Math.max(...tiles.map((t) => t.vy - t.z + cfg.tileSize + cfg.tileDepth));
+
+  const cx = (minX + maxX) / 2;
+  const gentleBob = Math.sin(time * 2.8) * 2;
+  const bottomY = minY - 14 + gentleBob;
+
+  ctx.save();
+  const isSingleEmoji = text === '🥀';
+  const runs = isSingleEmoji ? [] : parseBoldRuns(text);
+  const wrappedLines = isSingleEmoji ? [] : wrapRichRuns(ctx, runs, 17, 360);
+  const textWidth = isSingleEmoji
+    ? (() => {
+        ctx.font = '700 24px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+        return ctx.measureText(text).width;
+      })()
+    : Math.max(...wrappedLines.map((l) => measureRichLine(ctx, l, 17)));
+  const lineH = 22;
+  const bw = Math.max(isSingleEmoji ? 66 : 160, textWidth + (wrappedLines.length > 1 ? 32 : 28));
+  const bh = isSingleEmoji ? 44 : wrappedLines.length > 1 ? wrappedLines.length * lineH + 18 : 38;
+
+  const clampedCx = Math.max(bw / 2 + 16, Math.min(cfg.worldWidth - bw / 2 - 16, cx));
+  const desiredBx = clampedCx - bw / 2;
+  const placeBelow = bottomY - bh - 12 < minTopY;
+  const anchorY = placeBelow ? maxY + 12 + gentleBob : bottomY;
+  const desiredBy = placeBelow ? anchorY + 12 : Math.max(minTopY, bottomY - bh - 12);
+  const placed = resolveBubblePlacement(desiredBx, desiredBy, bw, bh, minTopY, cfg.worldWidth);
+  const bx = placed.x;
+  const by = placed.y;
+
+  const centerX = bx + bw / 2;
+  const scaleOriginY = placeBelow ? by : by + bh;
+  const scale = 0.78 + 0.22 * popProgress;
+  ctx.globalAlpha = Math.min(1, popProgress * 1.25);
+  ctx.translate(centerX, scaleOriginY);
+  ctx.scale(scale, scale);
+  ctx.translate(-centerX, -scaleOriginY);
+
+  const boilSeed = Math.round(tiles[0].seed + bw);
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.15)';
+  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, boilSeed + 1, 0.9);
+  ctx.fill();
+
+  ctx.fillStyle = '#fffef8';
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05);
+  ctx.fill();
+
+  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
+  if (placeBelow) {
+    ctx.beginPath();
+    ctx.moveTo(tailX - 7, by + 1);
+    ctx.lineTo(cx, by - 11);
+    ctx.lineTo(tailX + 7, by + 1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2;
+    traceSketchRoundRect(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(tailX - 6, by - 2, 12, 4);
+    ctx.strokeStyle = '#261810';
+    sketchLine(ctx, tailX - 7, by, cx, by - 11, boilSeed + 5, 0.7, false);
+    sketchLine(ctx, cx, by - 11, tailX + 7, by, boilSeed + 6, 0.7, false);
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(tailX - 7, by + bh - 1);
+    ctx.lineTo(cx, by + bh + 11);
+    ctx.lineTo(tailX + 7, by + bh - 1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2;
+    traceSketchRoundRect(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
+    ctx.strokeStyle = '#261810';
+    sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, boilSeed + 5, 0.7, false);
+    sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, boilSeed + 6, 0.7, false);
+  }
+
+  ctx.fillStyle = '#261810';
+  const textBoil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
+  const textShiftY = textBoil === 1 ? -0.5 : textBoil === 2 ? 0.5 : 0;
+  if (isSingleEmoji) {
+    ctx.font = '700 24px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + bw / 2, by + bh / 2 + 1 + textShiftY);
+  } else {
+    const startY =
+      by + bh / 2 - ((wrappedLines.length - 1) * lineH) / 2 + (wrappedLines.length > 1 ? 1 : 2) + textShiftY;
+    wrappedLines.forEach((lineRuns, li) => {
+      drawRichLineCentered(ctx, lineRuns, bx + bw / 2, startY + li * lineH, 17);
+    });
+  }
+
+  ctx.restore();
+}
+
+export function getRoom2GuideSignboardRect(cfg: WorldConfig): HintChoiceRect {
+  const cx = Math.round((cfg.roomLeft + cfg.passageLeft) / 2);
+  const bw = 118;
+  const bh = 52;
+  const beamY = cfg.room2Top - 22;
+  return {
+    x: cx - bw / 2,
+    y: beamY + 18,
+    w: bw,
+    h: bh,
+  };
+}
+
+export function drawRoom2GuideSignboard(
+  ctx: CanvasRenderingContext2D,
+  cfg: WorldConfig,
+  hovered = false,
+  time = 0
+) {
+  const rect = getRoom2GuideSignboardRect(cfg);
+  const cx = rect.x + rect.w / 2;
+  const bw = rect.w;
+  const bh = rect.h;
+  const boardDepth = 6;
+  const beamY = cfg.room2Top - 22;
+  const boardX = rect.x;
+  const boardY = rect.y;
+  const postPadX = 11;
+  const leftPostX = boardX - postPadX;
+  const rightPostX = boardX + bw + postPadX;
+  const footY = boardY + bh + boardDepth + 15;
+
+  const boil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
+  const boilSeed = 842 + boil * 29;
+  const textShiftY = boil === 1 ? -0.45 : boil === 2 ? 0.45 : 0;
+
+  ctx.save();
+
+  // 1. Floor cast shadows for stand feet & board underneath
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.14)';
+  ctx.beginPath();
+  ctx.ellipse(leftPostX, footY + 2, 10, 4.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(rightPostX, footY + 2, 10, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.08)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 2, footY + 2, bw * 0.42, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Standing hanging-frame posts + feet + crossbar + braces
+  const postW = 6;
+  const postTopY = beamY - 9;
+  const postH = footY - postTopY;
+
+  const drawPost = (px: number, pSeed: number) => {
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(px - postW / 2, postTopY, postW, postH);
+    drawHatchRect(ctx, px - postW / 2, postTopY, postW, postH, 5, pSeed + 1, 'rgba(38, 24, 16,0.34)');
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.9;
+    sketchRect(ctx, px - postW / 2, postTopY, postW, postH, pSeed + 2, 0.65);
+
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(px - 8, footY - 4, 16, 5);
+    drawHatchRect(ctx, px - 8, footY - 4, 16, 5, 4, pSeed + 5, 'rgba(38, 24, 16,0.28)');
+    sketchRect(ctx, px - 8, footY - 4, 16, 5, pSeed + 6, 0.6);
+
+    ctx.fillStyle = '#261810';
+    ctx.beginPath();
+    ctx.arc(px, postTopY - 2, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  drawPost(leftPostX, boilSeed + 10);
+  drawPost(rightPostX, boilSeed + 30);
+
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 1.8;
+  sketchLine(ctx, leftPostX + 3, beamY + 12, leftPostX + 15, beamY + 2, boilSeed + 41, 0.55);
+  sketchLine(ctx, rightPostX - 3, beamY + 12, rightPostX - 15, beamY + 2, boilSeed + 42, 0.55);
+
+  const beamLeft = leftPostX - 9;
+  const beamW = rightPostX - leftPostX + 18;
+  ctx.fillStyle = '#fffef8';
+  ctx.fillRect(beamLeft, beamY - 3, beamW, 6);
+  drawHatchRect(ctx, beamLeft, beamY - 3, beamW, 6, 6, boilSeed + 51, 'rgba(38, 24, 16,0.34)');
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.0;
+  sketchRect(ctx, beamLeft, beamY - 3, beamW, 6, boilSeed + 52, 0.7);
+
+  // 3. Compact hanging board swinging from top bar
+  const swayAngle =
+    Math.sin(time * 1.45) * 0.014 + (hovered ? Math.sin(time * 7.2) * 0.016 : 0);
+  const hookLX = boardX + 20;
+  const hookRX = boardX + bw - 20;
+
+  ctx.save();
+  ctx.translate(cx, beamY);
+  ctx.rotate(swayAngle);
+  if (hovered) {
+    ctx.translate(0, -1.5);
+  }
+  ctx.translate(-cx, -beamY);
+
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 1.9;
+  [hookLX, hookRX].forEach((hx, idx) => {
+    sketchLine(ctx, hx, beamY + 3, hx, boardY + 2, boilSeed + 60 + idx * 5, 0.55);
+    ctx.fillStyle = '#fffef8';
+    ctx.beginPath();
+    ctx.arc(hx, beamY + 3.5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  ctx.fillStyle = hovered ? 'rgba(38, 24, 16, 0.2)' : 'rgba(38, 24, 16, 0.14)';
+  traceSketchRoundRect(ctx, boardX + 3, boardY + 4, bw, bh + boardDepth, 7, boilSeed + 70, 0.7);
+  ctx.fill();
+
+  ctx.fillStyle = '#fffef8';
+  ctx.fillRect(boardX + 2, boardY + bh - 2, bw - 4, boardDepth + 2);
+  drawHatchRect(
+    ctx,
+    boardX + 2,
+    boardY + bh - 2,
+    bw - 4,
+    boardDepth + 2,
+    5,
+    boilSeed + 71,
+    'rgba(38, 24, 16,0.36)'
+  );
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 1.9;
+  sketchLine(
+    ctx,
+    boardX + 4,
+    boardY + bh + boardDepth,
+    boardX + bw - 4,
+    boardY + bh + boardDepth,
+    boilSeed + 72,
+    0.7
+  );
+
+  ctx.fillStyle = hovered ? '#f6f4e8' : '#fffef8';
+  traceSketchRoundRect(ctx, boardX, boardY, bw, bh, 7, boilSeed + 74, 0.9);
+  ctx.fill();
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = hovered ? 2.45 : 2.15;
+  traceSketchRoundRect(ctx, boardX, boardY, bw, bh, 7, boilSeed + 74, 0.9);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(38, 24, 16, 0.18)';
+  ctx.lineWidth = 1.05;
+  traceSketchRoundRect(ctx, boardX + 4.5, boardY + 4.5, bw - 9, bh - 9, 4.5, boilSeed + 77, 0.5);
+  ctx.stroke();
+
+  [hookLX, hookRX].forEach((hx) => {
+    ctx.fillStyle = '#fffef8';
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.arc(hx, boardY + 5, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  });
+
+  // Compact icon + short label ("cách chơi") inside the small board
+  const badgeX = boardX + 24;
+  const badgeY = boardY + bh / 2 + textShiftY;
+  ctx.fillStyle = '#261810';
+  ctx.beginPath();
+  ctx.arc(badgeX, badgeY, 9.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fffef8';
+  ctx.font = '700 13px ui-sans-serif, system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('?', badgeX, badgeY + 0.5);
+
+  ctx.fillStyle = '#261810';
+  ctx.font = '700 14.5px "Mynerve", cursive';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('cách chơi', boardX + 40, boardY + bh / 2 + 2 + textShiftY);
+
+  ctx.restore();
+  ctx.restore();
+}
+
+export function drawQLetterCaption(
+  ctx: CanvasRenderingContext2D,
+  tile: LetterTile,
+  cfg: WorldConfig,
+  isDragging = false
+) {
+  const cx = tile.vx + cfg.tileSize / 2;
+  const cy = tile.vy - tile.z + cfg.tileSize + cfg.tileDepth + 13;
+
+  ctx.save();
+  ctx.globalAlpha = isDragging ? 0.5 : 0.85;
+  ctx.font = '700 12px "Fuzzy Bubbles", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = 'rgba(255, 254, 248, 0.92)';
+  ctx.strokeText('đây là chữ q', cx, cy);
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.85)';
+  ctx.fillText('đây là chữ q', cx, cy);
+  ctx.restore();
+}
+
+export interface HintChoiceRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function drawHintAskBubble(
+  ctx: CanvasRenderingContext2D,
+  tile: LetterTile,
+  cfg: WorldConfig,
+  questionText: string,
+  popProgress: number,
+  hoveredChoice: 'yes' | 'no' | null,
+  time = 0,
+  minTopY = 12
+): { yesRect: HintChoiceRect; noRect: HintChoiceRect } | null {
+  if (popProgress <= 0.01) return null;
+
+  const minX = tile.vx;
+  const maxX = tile.vx + cfg.tileSize;
+  const minY = tile.vy - tile.z;
+  const cx = (minX + maxX) / 2;
+  const gentleBob = Math.sin(time * 2.6) * 1.8;
+  const bottomY = minY - 14 + gentleBob;
+
+  ctx.save();
+  const questionRuns = parseBoldRuns(questionText);
+  const textW = measureRichLine(ctx, questionRuns, 17);
+  const bw = Math.max(210, textW + 30);
+  const btnW = 72;
+  const btnH = 26;
+  const btnGap = 14;
+  const bh = 74;
+
+  const clampedCx = Math.max(bw / 2 + 16, Math.min(cfg.worldWidth - bw / 2 - 16, cx));
+  const bx = clampedCx - bw / 2;
+  const desiredBy = Math.max(minTopY, bottomY - bh - 12);
+  const by = resolveBubbleY(bx, desiredBy, bw, bh, minTopY);
+
+  const scale = 0.78 + 0.22 * popProgress;
+  ctx.globalAlpha = Math.min(1, popProgress * 1.25);
+  ctx.translate(clampedCx, by + bh);
+  ctx.scale(scale, scale);
+  ctx.translate(-clampedCx, -(by + bh));
+
+  const hintSeed = tile.seed + 521;
+  // Bubble shadow
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.15)';
+  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, hintSeed + 1, 0.9);
+  ctx.fill();
+
+  // Bubble face
+  ctx.fillStyle = '#fffef8';
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, hintSeed + 2, 1.05);
+  ctx.fill();
+
+  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
+  ctx.beginPath();
+  ctx.moveTo(tailX - 7, by + bh - 1);
+  ctx.lineTo(cx, by + bh + 11);
+  ctx.lineTo(tailX + 7, by + bh - 1);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2;
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, hintSeed + 2, 1.05);
+  ctx.stroke();
+
+  ctx.fillStyle = '#fffef8';
+  ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
+  ctx.strokeStyle = '#261810';
+  sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, hintSeed + 5, 0.7, false);
+  sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, hintSeed + 6, 0.7, false);
+
+  // Single-line question text
+  ctx.fillStyle = '#261810';
+  drawRichLineCentered(ctx, questionRuns, bx + bw / 2, by + 22, 17);
+
+  // Yes / No crisp hand-drawn rectangular choice buttons
+  const totalBtnsW = btnW * 2 + btnGap;
+  const startBtnX = bx + (bw - totalBtnsW) / 2;
+  const btnY = by + 39;
+  const yesRect: HintChoiceRect = { x: startBtnX, y: btnY, w: btnW, h: btnH };
+  const noRect: HintChoiceRect = { x: startBtnX + btnW + btnGap, y: btnY, w: btnW, h: btnH };
+
+  const drawBtn = (rect: HintChoiceRect, label: string, active: boolean, isPrimary: boolean, bSeed: number) => {
+    const lift = active ? -1.5 : 0;
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
+    traceSketchRoundRect(ctx, rect.x + 2, rect.y + 2.5, rect.w, rect.h, 6, bSeed + 1, 0.85);
+    ctx.fill();
+
+    ctx.fillStyle = isPrimary
+      ? active
+        ? '#38251a'
+        : '#261810'
+      : active
+        ? '#f6f4e8'
+        : '#fffef8';
+    traceSketchRoundRect(ctx, rect.x, rect.y + lift, rect.w, rect.h, 6, bSeed + 2, 0.95);
+    ctx.fill();
+
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.font = '700 15px "Mynerve", cursive';
+    ctx.fillStyle = isPrimary ? '#fffef8' : '#261810';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, rect.x + rect.w / 2, rect.y + lift + rect.h / 2 + 0.5);
+  };
+
+  drawBtn(yesRect, 'có', hoveredChoice === 'yes', true, hintSeed + 31);
+  drawBtn(noRect, 'không', hoveredChoice === 'no', false, hintSeed + 41);
+
+  ctx.restore();
+  return { yesRect, noRect };
+}
+
+export function drawRewindOverlay(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  phase: 'slowmo' | 'rewind',
+  progress: number,
+  timeSec: number
+) {
+  ctx.save();
+
+  // Subtle slow-motion / VHS rewind tint and scanlines
+  const tintAlpha = phase === 'slowmo' ? 0.08 * progress : 0.12;
+  ctx.fillStyle = `rgba(38, 24, 16, ${tintAlpha})`;
+  ctx.fillRect(0, 0, viewW, viewH);
+
+  if (phase === 'rewind') {
+    ctx.strokeStyle = 'rgba(255, 254, 248, 0.35)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 6; i++) {
+      const y = ((timeSec * 220 + i * 110) % viewH);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(viewW, y);
+      ctx.stroke();
+    }
+  }
+
+  // Crisp hand-drawn "↺ 5s" rewind icon badge
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const cx = viewW / 2 + (boilOn ? (boil === 1 ? 0.9 : boil === 2 ? -0.9 : 0) : 0);
+  const cy = 62 + (boilOn ? (boil === 1 ? -0.8 : boil === 2 ? 0.8 : 0) : 0);
+  const radius = 30;
+
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.22)';
+  ctx.beginPath();
+  ctx.arc(cx + 3, cy + 3, radius + 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#fffef8';
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Counter-clockwise rewind arc + arrowhead around "5s"
+  const spin = phase === 'slowmo' ? -progress * 0.45 : -progress * Math.PI * 3.2;
+  const r = 19;
+  const arcStart = spin - Math.PI * 0.35;
+  const arcEnd = spin + Math.PI * 1.15;
+
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, arcStart, arcEnd, true);
+  ctx.stroke();
+
+  // Arrowhead at arcEnd pointing counter-clockwise
+  const ax = cx + Math.cos(arcEnd) * r;
+  const ay = cy + Math.sin(arcEnd) * r;
+  const tangentAngle = arcEnd - Math.PI / 2;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(ax - Math.cos(tangentAngle - 0.55) * 7, ay - Math.sin(tangentAngle - 0.55) * 7);
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(ax - Math.cos(tangentAngle + 0.55) * 7, ay - Math.sin(tangentAngle + 0.55) * 7);
+  ctx.stroke();
+
+  // "5s" inside the rewind circle (Gluten for digit "5")
+  ctx.fillStyle = '#261810';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  drawTextWithDigitFont(
+    ctx,
+    '5s',
+    cx,
+    cy + 1,
+    '700 15px "Mynerve", cursive',
+    '700 15px "Gluten", "Mynerve", cursive',
+    'center'
+  );
+
+  // Small double-chevron rewind indicator beside the badge
+  const pulse = 0.55 + 0.45 * Math.sin(timeSec * 12);
+  ctx.globalAlpha = phase === 'rewind' ? 1 : pulse;
+  ctx.font = '700 18px "Mynerve", cursive';
+  ctx.fillText('«', cx - radius - 18, cy + 1);
+
+  ctx.restore();
+}
+
+export interface TuCardSpec {
+  rank: string;
+  suit: '♠' | '♥' | '♦' | '♣';
+  dx: number;
+  dy: number;
+  angle: number;
+  seed: number;
+}
+
+export interface QuatShoutBubble {
+  id: number;
+  text: string;
+  offsetX: number;
+  offsetY: number;
+  tilt: number;
+  age: number;
+  duration: number;
+  seed: number;
+}
+
+function drawSpadePath(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - size * 0.56);
+  ctx.bezierCurveTo(
+    cx + size * 0.68,
+    cy - size * 0.05,
+    cx + size * 0.52,
+    cy + size * 0.42,
+    cx + size * 0.08,
+    cy + size * 0.22
+  );
+  ctx.lineTo(cx + size * 0.16, cy + size * 0.54);
+  ctx.lineTo(cx - size * 0.16, cy + size * 0.54);
+  ctx.lineTo(cx - size * 0.08, cy + size * 0.22);
+  ctx.bezierCurveTo(
+    cx - size * 0.52,
+    cy + size * 0.42,
+    cx - size * 0.68,
+    cy - size * 0.05,
+    cx,
+    cy - size * 0.56
+  );
+  ctx.closePath();
+}
+
+export function drawAtAceOfSpades(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  progress: number,
+  time: number
+) {
+  if (progress <= 0.02 || tiles.length === 0) return;
+  const baseTiles = tiles.filter((t) => t.char !== '´');
+  const refTiles = baseTiles.length > 0 ? baseTiles : tiles;
+  const minX = Math.min(...refTiles.map((t) => t.vx));
+  const maxX = Math.max(...refTiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...refTiles.map((t) => t.vy));
+  const maxY = Math.max(...refTiles.map((t) => t.vy)) + cfg.tileSize + cfg.tileDepth;
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2 - 4 + Math.sin(time * 2.4) * 2 * progress;
+  const cardW = 90;
+  const cardH = 128;
+  const s = 0.55 + 0.45 * progress;
+
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const aceTilt = boilOn ? (boil === 1 ? 0.022 : boil === 2 ? -0.022 : 0) : 0;
+
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, progress * 1.15);
+  ctx.translate(cx, cy);
+  ctx.rotate(-0.04 * progress + aceTilt);
+  ctx.scale(s, s);
+
+  // Drop shadow
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
+  traceSketchRoundRect(ctx, -cardW / 2 + 4, -cardH / 2 + 6, cardW, cardH, 8, 801, 0.9);
+  ctx.fill();
+
+  // Card body
+  ctx.fillStyle = '#fffef8';
+  traceSketchRoundRect(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 8, 802, 1.05);
+  ctx.fill();
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+
+  // Inner sketch frame
+  ctx.strokeStyle = 'rgba(38, 24, 16, 0.35)';
+  ctx.lineWidth = 1.1;
+  sketchRect(ctx, -cardW / 2 + 6, -cardH / 2 + 6, cardW - 12, cardH - 12, 811, 0.9, false);
+
+  // Corner indices (top-left & rotated bottom-right)
+  const drawCorner = () => {
+    ctx.fillStyle = '#261810';
+    ctx.font = '700 18px "Mynerve", cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('A', -cardW / 2 + 15, -cardH / 2 + 17);
+    ctx.font = '700 14px "Mynerve", cursive';
+    ctx.fillText('♠', -cardW / 2 + 15, -cardH / 2 + 33);
+  };
+  drawCorner();
+  ctx.save();
+  ctx.rotate(Math.PI);
+  drawCorner();
+  ctx.restore();
+
+  // Large Ace of Spades center pip
+  ctx.fillStyle = '#261810';
+  drawSpadePath(ctx, 0, 2, 46);
+  ctx.fill();
+  ctx.strokeStyle = '#fffef8';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-6, -8);
+  ctx.quadraticCurveTo(-12, 2, -8, 10);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+export function drawToSpiderwebs(
+  ctx: CanvasRenderingContext2D,
+  originX: number,
+  originY: number,
+  cfg: WorldConfig,
+  progress: number,
+  time: number
+) {
+  if (progress <= 0.01) return;
+  const eased = 1 - Math.pow(1 - Math.min(1, progress), 2.2);
+
+  ctx.save();
+  ctx.beginPath();
+  // Clip across all playable interiors: Rooms 1..4 and Hallways 1..3
+  ctx.rect(cfg.roomLeft, cfg.room1Top, cfg.roomRight - cfg.roomLeft, cfg.room1Bottom - cfg.room1Top);
+  ctx.rect(cfg.passageLeft, cfg.room1Bottom, cfg.passageRight - cfg.passageLeft, cfg.room2Top - cfg.room1Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room2Top, cfg.roomRight - cfg.roomLeft, cfg.room2Bottom - cfg.room2Top);
+  ctx.rect(cfg.passageLeft, cfg.room2Bottom, cfg.passageRight - cfg.passageLeft, cfg.room3Top - cfg.room2Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room3Top, cfg.roomRight - cfg.roomLeft, cfg.room3Bottom - cfg.room3Top);
+  ctx.rect(cfg.passageLeft, cfg.room3Bottom, cfg.passageRight - cfg.passageLeft, cfg.room4Top - cfg.room3Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room4Top, cfg.roomRight - cfg.roomLeft, cfg.room4Bottom - cfg.room4Top);
+  ctx.clip();
+
+  const rayCount = 28;
+  const maxReach = 2400 * eased;
+  const ends: { x: number; y: number }[] = [];
+
+  ctx.strokeStyle = `rgba(38, 24, 16, ${0.42 * Math.min(1, progress * 1.2)})`;
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = 'round';
+
+  for (let i = 0; i < rayCount; i++) {
+    const jitter = (seededRand(700 + i)() - 0.5) * 0.12;
+    const ang = (Math.PI * 2 * i) / rayCount + jitter + Math.sin(time * 1.5 + i) * 0.012;
+    const ex = originX + Math.cos(ang) * maxReach;
+    const ey = originY + Math.sin(ang) * maxReach;
+    ends.push({ x: Math.cos(ang), y: Math.sin(ang) });
+
+    ctx.beginPath();
+    ctx.moveTo(originX, originY);
+    const mx = (originX + ex) / 2 + Math.cos(ang + Math.PI / 2) * 10;
+    const my = (originY + ey) / 2 + Math.sin(ang + Math.PI / 2) * 10;
+    ctx.quadraticCurveTo(mx, my, ex, ey);
+    ctx.stroke();
+  }
+
+  // Concentric curved web rings expanding across all rooms from "tơ"
+  const ringRadii = [58, 118, 195, 290, 410, 560, 740, 950, 1190, 1460, 1760, 2090];
+  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = `rgba(38, 24, 16, ${0.32 * Math.min(1, progress * 1.2)})`;
+  for (let rIdx = 0; rIdx < ringRadii.length; rIdx++) {
+    const r = ringRadii[rIdx] * eased;
+    if (r < 12) continue;
+    ctx.beginPath();
+    for (let i = 0; i < rayCount; i++) {
+      const a0 = ends[i];
+      const a1 = ends[(i + 1) % rayCount];
+      const x0 = originX + a0.x * r;
+      const y0 = originY + a0.y * r;
+      const x1 = originX + a1.x * r;
+      const y1 = originY + a1.y * r;
+      const sag = 0.86 + Math.sin(time * 2.2 + rIdx + i * 0.4) * 0.025;
+      const cx = originX + ((a0.x + a1.x) / 2) * r * sag;
+      const cy = originY + ((a0.y + a1.y) / 2) * r * sag;
+      if (i === 0) ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cx, cy, x1, y1);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function drawTuPlayingCards(
+  ctx: CanvasRenderingContext2D,
+  originX: number,
+  originY: number,
+  cards: TuCardSpec[],
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  progress: number,
+  time: number
+) {
+  if (progress <= 0.01 || cards.length === 0) return;
+
+  const cardW = 38;
+  const cardH = 54;
+  ctx.save();
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    const localP = Math.max(0, Math.min(1, progress * 1.35 - i * 0.02));
+    if (localP <= 0.01) continue;
+    const eased = 1 - Math.pow(1 - localP, 2.5);
+
+    const targetX = Math.max(bounds.minX + 20, Math.min(bounds.maxX + 36, originX + c.dx));
+    const targetY = Math.max(bounds.minY + 24, Math.min(bounds.maxY + 42, originY + c.dy));
+    const cx = originX + (targetX - originX) * eased;
+    const cy = originY + (targetY - originY) * eased + Math.sin(time * 2.1 + c.seed) * 1.2;
+
+    const boilOn = isLineBoilEnabled();
+    const boil = getLineBoilFrame();
+    const cTilt = boilOn ? (boil === 1 ? 0.032 : boil === 2 ? -0.032 : 0) : 0;
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, localP);
+    ctx.translate(cx, cy);
+    ctx.rotate(c.angle * eased + cTilt);
+    ctx.scale(0.55 + 0.45 * eased, 0.55 + 0.45 * eased);
+
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.16)';
+    traceSketchRoundRect(ctx, -cardW / 2 + 2.5, -cardH / 2 + 3, cardW, cardH, 5, c.seed + 11, 0.85);
+    ctx.fill();
+
+    ctx.fillStyle = '#fffef8';
+    traceSketchRoundRect(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 5, c.seed + 12, 0.95);
+    ctx.fill();
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+
+    const isRedSuit = c.suit === '♥' || c.suit === '♦';
+    ctx.fillStyle = isRedSuit ? '#b91c1c' : '#261810';
+    ctx.font = /^[0-9]+$/.test(c.rank)
+      ? '700 11px "Gluten", "Mynerve", cursive'
+      : '700 11px "Mynerve", cursive';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(c.rank, -cardW / 2 + 4, -cardH / 2 + 3);
+
+    ctx.font = '700 20px "Mynerve", cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(c.suit, 0, 4);
+
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function sampleRoundedRectPerimeter(
+  halfW: number,
+  halfH: number,
+  t: number
+): { x: number; y: number; nx: number; ny: number } {
+  const ang = t * Math.PI * 2;
+  const ca = Math.cos(ang);
+  const sa = Math.sin(ang);
+  // Superellipse (p = 3.2) keeps corners roomy and gives uniform spike spacing around wide boxes
+  const p = 3.2;
+  const exp = 2 / p;
+  const x = Math.sign(ca) * Math.pow(Math.abs(ca), exp) * halfW;
+  const y = Math.sign(sa) * Math.pow(Math.abs(sa), exp) * halfH;
+  const nLen = Math.hypot(ca / Math.max(1, halfW), sa / Math.max(1, halfH)) || 1;
+  return {
+    x,
+    y,
+    nx: (ca / Math.max(1, halfW)) / nLen,
+    ny: (sa / Math.max(1, halfH)) / nLen,
+  };
+}
+
+function traceMangaShoutBubble(
+  ctx: CanvasRenderingContext2D,
+  coreW: number,
+  coreH: number,
+  seed: number,
+  tailTargetLocal: { x: number; y: number } | null
+) {
+  const halfW = coreW / 2;
+  const halfH = coreH / 2;
+  const rand = seededRand(seed);
+  const spikeCount = Math.max(14, Math.min(22, Math.round((coreW + coreH) / 24)));
+
+  const tailAngle = tailTargetLocal
+    ? Math.atan2(tailTargetLocal.y, tailTargetLocal.x)
+    : Math.PI * 0.5;
+  let bestTailIdx = -1;
+  let bestAngDiff = Infinity;
+
+  const tips: { x: number; y: number; nx: number; ny: number }[] = [];
+  for (let i = 0; i < spikeCount; i++) {
+    const jitterT = (rand() - 0.5) * (0.28 / spikeCount);
+    const t = i / spikeCount + jitterT;
+    const pt = sampleRoundedRectPerimeter(halfW, halfH, t);
+    const ang = Math.atan2(pt.y, pt.x);
+    let diff = Math.abs(ang - tailAngle);
+    if (diff > Math.PI) diff = Math.PI * 2 - diff;
+    if (diff < bestAngDiff) {
+      bestAngDiff = diff;
+      bestTailIdx = i;
+    }
+
+    const spikeLen = 10 + rand() * 8;
+    tips.push({
+      x: pt.x + pt.nx * spikeLen,
+      y: pt.y + pt.ny * spikeLen,
+      nx: pt.nx,
+      ny: pt.ny,
+    });
+  }
+
+  if (tailTargetLocal && bestTailIdx >= 0) {
+    const tPt = tips[bestTailIdx];
+    const dist = Math.hypot(tailTargetLocal.x - tPt.x, tailTargetLocal.y - tPt.y);
+    const reach = Math.min(30, Math.max(16, dist * 0.45));
+    const dx = tailTargetLocal.x - tPt.x;
+    const dy = tailTargetLocal.y - tPt.y;
+    const d = Math.hypot(dx, dy) || 1;
+    tips[bestTailIdx] = {
+      ...tPt,
+      x: tPt.x + (dx / d) * reach,
+      y: tPt.y + (dy / d) * reach,
+    };
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(tips[0].x, tips[0].y);
+  for (let i = 0; i < spikeCount; i++) {
+    const a = tips[i];
+    const b = tips[(i + 1) % spikeCount];
+    const mx = (a.x + b.x) * 0.5;
+    const my = (a.y + b.y) * 0.5;
+    const avgNx = a.nx + b.nx;
+    const avgNy = a.ny + b.ny;
+    const nMag = Math.hypot(avgNx, avgNy) || 1;
+    const isTailSide =
+      tailTargetLocal && (i === bestTailIdx || (i + 1) % spikeCount === bestTailIdx);
+    const scoopDepth = isTailSide ? 8.5 : 7.5 + rand() * 4.5;
+    const cx = mx - (avgNx / nMag) * scoopDepth;
+    const cy = my - (avgNy / nMag) * scoopDepth;
+    ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+  }
+  ctx.closePath();
+}
+
+export function drawQuatShoutBubbles(
+  ctx: CanvasRenderingContext2D,
+  bubbles: QuatShoutBubble[],
+  anchorX: number,
+  anchorY: number,
+  worldWidth: number,
+  time: number
+) {
+  if (bubbles.length === 0) return;
+
+  ctx.save();
+  for (const b of bubbles) {
+    // Elastic comic pop-in (0 -> 0.24s) + gentle drift + clean shrink-pop exit
+    const enterRaw = Math.min(1, b.age / 0.24);
+    const exitDur = 0.28;
+    const exitRaw =
+      b.age > b.duration - exitDur
+        ? Math.max(0, (b.duration - b.age) / exitDur)
+        : 1;
+    const alpha = Math.min(Math.min(1, b.age / 0.08), exitRaw);
+    if (alpha <= 0.01) continue;
+
+    // Back-out elastic overshoot for energetic comic punch
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    const enterElastic =
+      enterRaw >= 1
+        ? 1
+        : 1 + c3 * Math.pow(enterRaw - 1, 3) + c1 * Math.pow(enterRaw - 1, 2);
+    const exitEase = exitRaw < 1 ? 0.62 + 0.38 * exitRaw : 1;
+    const lifePulse = 1 + Math.sin((b.age * 9 + b.seed) * 0.9) * 0.014 * Math.max(0, 1 - b.age * 0.55);
+    const popScale = Math.max(0.2, enterElastic * exitEase * lifePulse);
+
+    ctx.save();
+    ctx.font = '400 15.5px "Mansalva", "Mynerve", cursive';
+
+    // Wrap long shouting phrases inside comic bubbles so text never spills past spikes
+    const maxLineW = 290;
+    const words = b.text.split(' ');
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      const test = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(test).width > maxLineW && cur) {
+        lines.push(cur);
+        cur = w;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) lines.push(cur);
+
+    const maxTextW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+    const lineH = 20;
+    const coreW = Math.max(165, maxTextW + 40);
+    const coreH = Math.max(46, lines.length * lineH + 26);
+
+    const riseY = Math.pow(Math.min(1, b.age / b.duration), 0.72) * 16;
+    const rawCx = anchorX + b.offsetX;
+    const padX = coreW * 0.55 + 26;
+    const clampedCx = Math.max(padX, Math.min(worldWidth - padX, rawCx));
+    const cy = Math.max(54, anchorY + b.offsetY - riseY);
+
+    const settleTilt = b.tilt * (1 + (1 - enterRaw) * 0.45);
+    const tailLocal = {
+      x: anchorX - clampedCx,
+      y: anchorY - cy,
+    };
+
+    ctx.globalAlpha = alpha;
+    ctx.translate(clampedCx, cy);
+    ctx.rotate(settleTilt);
+    ctx.scale(popScale, popScale);
+
+    // Crisp manga offset ink shadow
+    ctx.save();
+    ctx.translate(4, 5);
+    ctx.fillStyle = '#261810';
+    ctx.globalAlpha = alpha * 0.85;
+    traceMangaShoutBubble(ctx, coreW, coreH, b.seed, tailLocal);
+    ctx.fill();
+    ctx.restore();
+
+    // Main bright white comic burst balloon + bold black ink border
+    ctx.fillStyle = '#fffef8';
+    traceMangaShoutBubble(ctx, coreW, coreH, b.seed, tailLocal);
+    ctx.fill();
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2.6;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Animated comic impact speed ticks radiating around the burst
+    const tickRand = seededRand(b.seed + 77);
+    const tickCount = 6;
+    const tickPulse = 0.85 + 0.35 * Math.sin(time * 10 + b.seed);
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < tickCount; i++) {
+      const t = (i + tickRand() * 0.5) / tickCount;
+      const pt = sampleRoundedRectPerimeter(coreW * 0.5, coreH * 0.5, t);
+      const r0 = 18 + tickRand() * 6;
+      const len = (7 + tickRand() * 7) * tickPulse;
+      ctx.beginPath();
+      ctx.moveTo(pt.x + pt.nx * r0, pt.y + pt.ny * r0);
+      ctx.lineTo(pt.x + pt.nx * (r0 + len), pt.y + pt.ny * (r0 + len));
+      ctx.stroke();
+    }
+
+    // Draw steady bold comic text (supports multi-line & blurred "CỨT")
+    ctx.textBaseline = 'middle';
+    const censorWord = 'CỨT';
+    const startY = -((lines.length - 1) * lineH) / 2 + 1;
+    const baseShoutFont = '400 15.5px "Mansalva", "Mynerve", cursive';
+    const numShoutFont = '600 15.5px "Gluten", "Mynerve", cursive';
+    lines.forEach((line, li) => {
+      const ly = startY + li * lineH;
+      const idx = line.indexOf(censorWord);
+      if (idx !== -1) {
+        const lineW = ctx.measureText(line).width;
+        const before = line.slice(0, idx);
+        const after = line.slice(idx + censorWord.length);
+        const wBefore = ctx.measureText(before).width;
+        const wCensor = ctx.measureText(censorWord).width;
+        const startX = -lineW / 2;
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#261810';
+        drawTextWithDigitFont(ctx, before, startX, ly, baseShoutFont, numShoutFont, 'left');
+
+        const blurStamp = getBlurredCensorStamp(censorWord, baseShoutFont, wCensor);
+        ctx.drawImage(
+          blurStamp.canvas,
+          startX + wBefore - blurStamp.pad,
+          ly - blurStamp.halfH,
+          blurStamp.w,
+          blurStamp.h
+        );
+
+        if (after.length > 0) {
+          ctx.fillStyle = '#261810';
+          drawTextWithDigitFont(
+            ctx,
+            after,
+            startX + wBefore + wCensor,
+            ly,
+            baseShoutFont,
+            numShoutFont,
+            'left'
+          );
+        }
+      } else {
+        ctx.fillStyle = '#261810';
+        drawTextWithDigitFont(ctx, line, 0, ly, baseShoutFont, numShoutFont, 'center');
+      }
+    });
+
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+const blurredCensorCache = new Map<
+  string,
+  { canvas: HTMLCanvasElement; pad: number; w: number; h: number; halfH: number }
+>();
+
+function getBlurredCensorStamp(word: string, font: string, wordW: number) {
+  const key = `${font}|${word}`;
+  const cached = blurredCensorCache.get(key);
+  if (cached) return cached;
+
+  const pad = 12;
+  const w = Math.ceil(wordW + pad * 2);
+  const h = 44;
+  const dpr = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const bctx = canvas.getContext('2d');
+  if (bctx) {
+    bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bctx.font = font;
+    bctx.textAlign = 'left';
+    bctx.textBaseline = 'middle';
+    // Soft ink smudge offsets instead of runtime ctx.filter Gaussian blur readback
+    bctx.fillStyle = 'rgba(38, 24, 16, 0.14)';
+    const offsets = [
+      [-3, -2],
+      [3, -2],
+      [-3, 2],
+      [3, 2],
+      [-4, 0],
+      [4, 0],
+      [0, -3],
+      [0, 3],
+      [-1.5, -1],
+      [1.5, 1],
+      [0, 0],
+    ];
+    for (const [ox, oy] of offsets) {
+      bctx.fillText(word, pad + ox, h / 2 + oy);
+    }
+  }
+  const entry = { canvas, pad, w, h, halfH: h / 2 };
+  blurredCensorCache.set(key, entry);
+  return entry;
+}
+
+export function drawFatUSacGroupShadow(
+  ctx: CanvasRenderingContext2D,
+  uTile: LetterTile,
+  cfg: WorldConfig,
+  fatProgress: number,
+  isHovered: boolean
+) {
+  const { tileSize, tileDepth } = cfg;
+  const hoverLift = isHovered ? 3 : 0;
+  const lift = uTile.z + hoverLift;
+  const shadowScale = Math.max(0.76, 1 - lift * 0.008);
+  const fatX = 1 + fatProgress * 0.48;
+  const fatY = 1 + fatProgress * 0.25;
+
+  const sx = uTile.vx + tileSize / 2;
+  const sy = uTile.vy + tileSize + tileDepth - 2 + lift * 0.25 + fatProgress * 6;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
+  ctx.beginPath();
+  ctx.ellipse(
+    sx,
+    sy,
+    tileSize * 0.52 * shadowScale * fatX,
+    9.5 * shadowScale * fatY,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+  ctx.restore();
+}
+
+export function drawFatUSacGroup(
+  ctx: CanvasRenderingContext2D,
+  uTile: LetterTile,
+  toneTile: LetterTile,
+  cfg: WorldConfig,
+  fatProgress: number,
+  isHovered: boolean,
+  scorchIntensity = 0,
+  scorchDirX = 0,
+  scorchDirY = 0
+) {
+  const { tileSize, tileDepth } = cfg;
+  const hoverLift = isHovered ? 3 : 0;
+  const topY = toneTile.vy - uTile.z - hoverLift;
+  const botFaceY = uTile.vy - uTile.z - hoverLift + tileSize;
+  const baseFaceH = Math.max(tileSize, botFaceY - topY);
+
+  const cx = uTile.vx + tileSize / 2;
+  const cy = topY + baseFaceH / 2;
+
+  const swellW = tileSize * (1 + fatProgress * 0.48);
+  const swellH = baseFaceH * (1 + fatProgress * 0.16);
+  const gx = cx - swellW / 2;
+  const gy = cy - swellH / 2;
+  const roundR = Math.min(swellW, swellH) * 0.47 * fatProgress;
+
+  ctx.save();
+
+  const burnT = Math.max(0, Math.min(1, scorchIntensity));
+  const lerpBurn = (a: number, b: number) => Math.round(a + (b - a) * burnT);
+  let inkStroke: string | CanvasGradient = '#261810';
+  let hatchInk = 'rgba(38, 24, 16, 0.36)';
+  if (burnT > 0.01) {
+    const dLen = Math.hypot(scorchDirX, scorchDirY) || 1;
+    const ux = scorchDirX / dLen;
+    const uy = scorchDirY / dLen;
+    const span = swellW * 0.6;
+    const grad = ctx.createLinearGradient(
+      cx + ux * span,
+      cy + uy * span,
+      cx - ux * span,
+      cy - uy * span
+    );
+    grad.addColorStop(0, `rgb(${lerpBurn(38, 238)}, ${lerpBurn(24, 118)}, ${lerpBurn(16, 16)})`);
+    grad.addColorStop(0.5, `rgb(${lerpBurn(38, 198)}, ${lerpBurn(24, 42)}, ${lerpBurn(16, 16)})`);
+    grad.addColorStop(1, `rgb(${lerpBurn(38, 38)}, ${lerpBurn(24, 22)}, ${lerpBurn(16, 18)})`);
+    inkStroke = grad;
+    hatchInk = `rgba(${lerpBurn(38, 214)}, ${lerpBurn(24, 74)}, ${lerpBurn(16, 16)}, 0.52)`;
+  }
+
+  // Unified chubby 2.5D hatched skirt (white stays white; only ink & hatch lines burn)
+  ctx.save();
+  traceSketchRoundRect(ctx, gx, gy + tileDepth, swellW, swellH, roundR, uTile.seed + 601, 1.05);
+  ctx.fillStyle = '#fffef8';
+  ctx.fill();
+  ctx.clip();
+  drawHatchRect(
+    ctx,
+    gx,
+    gy + swellH * 0.55,
+    swellW,
+    swellH * 0.45 + tileDepth,
+    6,
+    uTile.seed + 50,
+    hatchInk
+  );
+  ctx.restore();
+
+  ctx.strokeStyle = inkStroke;
+  ctx.lineWidth = 2.1;
+  traceSketchRoundRect(ctx, gx, gy + tileDepth, swellW, swellH, roundR, uTile.seed + 601, 1.05);
+  ctx.stroke();
+
+  // Unified chubby white face
+  ctx.fillStyle = '#fffef8';
+  traceSketchRoundRect(ctx, gx, gy, swellW, swellH, roundR, uTile.seed + 602, 1.1);
+  ctx.fill();
+  ctx.strokeStyle = inkStroke;
+  ctx.lineWidth = isHovered ? 2.4 : 2.1;
+  ctx.stroke();
+
+  // Seam fades away as the two pieces fuse into one fat group
+  const seamAlpha = Math.max(0, 1 - fatProgress * 2.2);
+  if (seamAlpha > 0.02) {
+    ctx.save();
+    ctx.globalAlpha = seamAlpha;
+    ctx.strokeStyle = inkStroke;
+    ctx.lineWidth = 1.6;
+    sketchLine(ctx, gx + 3, gy + swellH * 0.33, gx + swellW - 3, gy + swellH * 0.33, uTile.seed + 603, 0.9, false);
+    ctx.restore();
+  }
+
+  // Glossy plump highlight arc
+  if (fatProgress > 0.2) {
+    ctx.strokeStyle =
+      burnT > 0.01
+        ? `rgba(${lerpBurn(38, 220)}, ${lerpBurn(24, 68)}, ${lerpBurn(16, 16)}, ${0.24 * fatProgress})`
+        : `rgba(38, 24, 16, ${0.22 * fatProgress})`;
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.ellipse(
+      gx + swellW * 0.33,
+      gy + swellH * 0.27,
+      swellW * 0.19,
+      swellH * 0.14,
+      -0.35,
+      Math.PI * 1.05,
+      Math.PI * 1.65
+    );
+    ctx.stroke();
+  }
+
+  // Unified chubby 'ú' glyph (both '´' and 'u' puff out together cleanly inside the group)
+  const scaleLetterX = 1 + fatProgress * 0.34;
+  const scaleLetterY = 1 + fatProgress * 0.16;
+  const fatBoilOn = isLineBoilEnabled();
+  const fatBoil = fatBoilOn ? getLineBoilFrame() : 0;
+  const fatRand = fatBoilOn ? seededRand(uTile.seed + fatBoil * 79 + 611) : null;
+  const fatDx = fatRand ? (fatRand() - 0.5) * 1.4 : 0;
+  const fatDy = fatRand ? (fatRand() - 0.5) * 1.4 : 0;
+  const fatRot = fatRand ? (fatRand() - 0.5) * 0.05 : 0;
+
+  // Chubby acute accent mark extracted from 'á'
+  const toneCy = gy + swellH * (0.1667 + fatProgress * 0.075);
+  ctx.save();
+  ctx.translate(cx + fatDx, toneCy + fatDy);
+  if (fatRot !== 0) ctx.rotate(fatRot);
+  ctx.scale(scaleLetterX, scaleLetterY);
+  const letterInk = burnT > 0.01 ? inkStroke : '#261810';
+  ctx.fillStyle = letterInk;
+  ctx.strokeStyle = letterInk;
+  ctx.lineJoin = 'round';
+  ctx.font = '900 35px "Mynerve", cursive';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const mA = ctx.measureText('a');
+  const mAc = ctx.measureText('á');
+  const ascA = mA.actualBoundingBoxAscent || 16;
+  const ascAc = mAc.actualBoundingBoxAscent || 26;
+  if (ascAc > ascA + 3) {
+    const markMidAboveBase = (ascAc + ascA + 1.5) / 2;
+    const baseY = markMidAboveBase;
+    const clipBot = baseY - ascA - 0.8;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(-tileSize * 0.5, -26, tileSize, clipBot + 26);
+    ctx.clip();
+    if (fatProgress > 0.05) {
+      ctx.lineWidth = 3.2 * fatProgress;
+      ctx.strokeText('á', 0, baseY);
+    }
+    ctx.fillText('á', 0, baseY);
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Chubby 'u' body
+  const uCy = gy + swellH * (0.6667 - fatProgress * 0.025);
+  ctx.save();
+  ctx.translate(cx + fatDx, uCy + fatDy);
+  if (fatRot !== 0) ctx.rotate(fatRot);
+  ctx.scale(scaleLetterX, scaleLetterY);
+  ctx.fillStyle = letterInk;
+  ctx.strokeStyle = letterInk;
+  ctx.lineJoin = 'round';
+  ctx.font = '900 35px "Mynerve", cursive';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (fatProgress > 0.05) {
+    ctx.lineWidth = 3.4 * fatProgress;
+    ctx.strokeText('u', 0, 1);
+  }
+  ctx.fillText('u', 0, 1);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+export interface FireParticle {
+  kind: 'flame' | 'smoke' | 'spark';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  life: number;
+  size: number;
+  seed: number;
+  front: boolean;
+}
+
+export function drawOtFloorAndWallScorch(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  scorchAlpha: number,
+  time: number
+) {
+  if (scorchAlpha <= 0.015 || tiles.length === 0) return;
+
+  const baseTiles = tiles.filter((t) => !isToneChar(t.char));
+  const refTiles = baseTiles.length > 0 ? baseTiles : tiles;
+  const minX = Math.min(...refTiles.map((t) => t.vx));
+  const maxX = Math.max(...refTiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...refTiles.map((t) => t.vy - t.z));
+  const maxY = Math.max(...refTiles.map((t) => t.vy - t.z + getTileTotalHeight(t.char, cfg)));
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2 + 4;
+  const radius = Math.max(175, (maxX - minX) * 1.45);
+  const a = Math.max(0, Math.min(1, scorchAlpha));
+  const pulse = 0.5 + 0.5 * Math.sin(time * 11.5);
+
+  const makeFireInkGrad = (r: number) => {
+    const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, r);
+    g.addColorStop(0, `rgba(234, ${Math.round(170 + pulse * 26)}, 14, ${0.95 * a})`);
+    g.addColorStop(0.28, `rgba(249, ${Math.round(98 + pulse * 22)}, 16, ${0.88 * a})`);
+    g.addColorStop(0.58, `rgba(216, 36, 18, ${0.72 * a})`);
+    g.addColorStop(0.82, `rgba(48, 24, 16, ${0.42 * a})`);
+    g.addColorStop(1, 'rgba(38, 24, 16, 0)');
+    return g;
+  };
+
+  // 1. Floor burn effect: white floor stays white; floor ink grid lines + hand-drawn ember cracks burn red-orange-yellow-charcoal
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(cfg.roomLeft, cfg.room1Top, cfg.roomRight - cfg.roomLeft, cfg.room1Bottom - cfg.room1Top);
+  ctx.rect(cfg.passageLeft, cfg.room1Bottom, cfg.passageRight - cfg.passageLeft, cfg.room2Top - cfg.room1Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room2Top, cfg.roomRight - cfg.roomLeft, cfg.room2Bottom - cfg.room2Top);
+  ctx.rect(cfg.passageLeft, cfg.room2Bottom, cfg.passageRight - cfg.passageLeft, cfg.room3Top - cfg.room2Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room3Top, cfg.roomRight - cfg.roomLeft, cfg.room3Bottom - cfg.room3Top);
+  ctx.rect(cfg.passageLeft, cfg.room3Bottom, cfg.passageRight - cfg.passageLeft, cfg.room4Top - cfg.room3Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room4Top, cfg.roomRight - cfg.roomLeft, cfg.room4Bottom - cfg.room4Top);
+  ctx.clip();
+
+  const fireInk = makeFireInkGrad(radius);
+  const cell = 64;
+
+  // Glow the 64x64 paper grid lines near the fire just like the tile borders & letters
+  ctx.strokeStyle = fireInk;
+  ctx.lineWidth = 1.9;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let gx = cfg.roomLeft + cell; gx < cfg.roomRight; gx += cell) {
+    if (Math.abs(gx - cx) > radius) continue;
+    ctx.moveTo(gx, Math.max(cfg.room1Top, cy - radius));
+    ctx.lineTo(gx, Math.min(cfg.room4Bottom, cy + radius));
+  }
+  for (let gy = cfg.room1Top + cell; gy < cfg.room4Bottom; gy += cell) {
+    if (Math.abs(gy - cy) > radius) continue;
+    ctx.moveTo(Math.max(cfg.roomLeft, cx - radius), gy);
+    ctx.lineTo(Math.min(cfg.roomRight, cx + radius), gy);
+  }
+  ctx.stroke();
+
+  // Crisp hand-drawn burnt crackle lines & fine char hatching radiating on the floor around "ớt"
+  const rand = seededRand(4129);
+  ctx.strokeStyle = fireInk;
+  for (let i = 0; i < 18; i++) {
+    const ang = (Math.PI * 2 * i) / 18 + (rand() - 0.5) * 0.24;
+    const r0 = 16 + rand() * 14;
+    const len = 34 + rand() * 72;
+    const rMid = r0 + len * 0.52;
+    const rEnd = r0 + len;
+    const wobbleAng = ang + (rand() - 0.5) * 0.28;
+
+    const x0 = cx + Math.cos(ang) * r0;
+    const y0 = cy + Math.sin(ang) * r0 * 0.78;
+    const xm = cx + Math.cos(wobbleAng) * rMid;
+    const ym = cy + Math.sin(wobbleAng) * rMid * 0.78;
+    const x1 = cx + Math.cos(ang + (rand() - 0.5) * 0.22) * rEnd;
+    const y1 = cy + Math.sin(ang + (rand() - 0.5) * 0.22) * rEnd * 0.78;
+
+    ctx.lineWidth = 1.6 + rand() * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(xm, ym);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    if (i % 2 === 0) {
+      const bAng = ang + (rand() > 0.5 ? 0.55 : -0.55);
+      const bLen = 14 + rand() * 24;
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(xm, ym);
+      ctx.lineTo(xm + Math.cos(bAng) * bLen, ym + Math.sin(bAng) * bLen * 0.78);
+      ctx.stroke();
+    }
+  }
+
+  // Crisp hand-drawn diagonal hatch ticks beneath "ớt" where heat is hottest
+  ctx.lineWidth = 1.25;
+  for (let i = 0; i < 22; i++) {
+    const hx = cx + (rand() - 0.5) * (maxX - minX + 76);
+    const hy = cy + (rand() - 0.5) * 58;
+    const tick = 7 + rand() * 10;
+    ctx.beginPath();
+    ctx.moveTo(hx - tick * 0.5, hy + tick * 0.45);
+    ctx.lineTo(hx + tick * 0.5, hy - tick * 0.45);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 2. Wall burn effect: white wall body stays white; only wall hatch lines & ink edges burn red-orange-yellow-charcoal
+  const wallThick = 14;
+  const wallFaceH = 26;
+  const wallZones: { x: number; y: number; w: number; h: number }[] = [
+    { x: cfg.roomLeft - wallThick, y: cfg.room1Top - wallFaceH - wallThick, w: wallThick, h: cfg.room1Bottom - cfg.room1Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomRight, y: cfg.room1Top - wallFaceH - wallThick, w: wallThick, h: cfg.room1Bottom - cfg.room1Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomLeft, y: cfg.room1Top - wallFaceH - wallThick, w: cfg.roomRight - cfg.roomLeft, h: wallFaceH + wallThick },
+    { x: cfg.roomLeft, y: cfg.room1Bottom, w: cfg.passageLeft - cfg.roomLeft, h: wallThick },
+    { x: cfg.passageRight, y: cfg.room1Bottom, w: cfg.roomRight - cfg.passageRight, h: wallThick },
+    { x: cfg.passageLeft - wallThick, y: cfg.room1Bottom + wallThick, w: wallThick, h: cfg.room2Top - cfg.room1Bottom - wallThick },
+    { x: cfg.passageRight, y: cfg.room1Bottom + wallThick, w: wallThick, h: cfg.room2Top - cfg.room1Bottom - wallThick },
+    { x: cfg.roomLeft - wallThick, y: cfg.room2Top - wallFaceH - wallThick, w: wallThick, h: cfg.room2Bottom - cfg.room2Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomRight, y: cfg.room2Top - wallFaceH - wallThick, w: wallThick, h: cfg.room2Bottom - cfg.room2Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomLeft, y: cfg.room2Top - wallFaceH - wallThick, w: cfg.passageLeft - cfg.roomLeft, h: wallFaceH + wallThick },
+    { x: cfg.passageRight, y: cfg.room2Top - wallFaceH - wallThick, w: cfg.roomRight - cfg.passageRight, h: wallFaceH + wallThick },
+    { x: cfg.roomLeft, y: cfg.room2Bottom, w: cfg.passageLeft - cfg.roomLeft, h: wallThick },
+    { x: cfg.passageRight, y: cfg.room2Bottom, w: cfg.roomRight - cfg.passageRight, h: wallThick },
+    { x: cfg.passageLeft - wallThick, y: cfg.room2Bottom + wallThick, w: wallThick, h: cfg.room3Top - cfg.room2Bottom - wallThick },
+    { x: cfg.passageRight, y: cfg.room2Bottom + wallThick, w: wallThick, h: cfg.room3Top - cfg.room2Bottom - wallThick },
+    { x: cfg.roomLeft - wallThick, y: cfg.room3Top - wallFaceH - wallThick, w: wallThick, h: cfg.room3Bottom - cfg.room3Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomRight, y: cfg.room3Top - wallFaceH - wallThick, w: wallThick, h: cfg.room3Bottom - cfg.room3Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomLeft, y: cfg.room3Top - wallFaceH - wallThick, w: cfg.passageLeft - cfg.roomLeft, h: wallFaceH + wallThick },
+    { x: cfg.passageRight, y: cfg.room3Top - wallFaceH - wallThick, w: cfg.roomRight - cfg.passageRight, h: wallFaceH + wallThick },
+    { x: cfg.roomLeft, y: cfg.room3Bottom, w: cfg.passageLeft - cfg.roomLeft, h: wallThick },
+    { x: cfg.passageRight, y: cfg.room3Bottom, w: cfg.roomRight - cfg.passageRight, h: wallThick },
+    { x: cfg.passageLeft - wallThick, y: cfg.room3Bottom + wallThick, w: wallThick, h: cfg.room4Top - cfg.room3Bottom - wallThick },
+    { x: cfg.passageRight, y: cfg.room3Bottom + wallThick, w: wallThick, h: cfg.room4Top - cfg.room3Bottom - wallThick },
+    { x: cfg.roomLeft - wallThick, y: cfg.room4Top - wallFaceH - wallThick, w: wallThick, h: cfg.room4Bottom - cfg.room4Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomRight, y: cfg.room4Top - wallFaceH - wallThick, w: wallThick, h: cfg.room4Bottom - cfg.room4Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomLeft, y: cfg.room4Top - wallFaceH - wallThick, w: cfg.passageLeft - cfg.roomLeft, h: wallFaceH + wallThick },
+    { x: cfg.passageRight, y: cfg.room4Top - wallFaceH - wallThick, w: cfg.roomRight - cfg.passageRight, h: wallFaceH + wallThick },
+    { x: cfg.roomLeft, y: cfg.room4Bottom, w: cfg.roomRight - cfg.roomLeft, h: wallThick },
+  ];
+
+  const wallReach = 180;
+  const wallFireGrad = makeFireInkGrad(wallReach);
+  ctx.save();
+  ctx.beginPath();
+  for (const wz of wallZones) {
+    ctx.rect(wz.x, wz.y, wz.w, wz.h);
+  }
+  ctx.clip();
+  ctx.beginPath();
+  ctx.arc(cx, cy - 8, wallReach, 0, Math.PI * 2);
+  ctx.clip();
+
+  // Fiery diagonal hatching inside wall strips
+  ctx.strokeStyle = wallFireGrad;
+  ctx.lineWidth = 1.6;
+  const spacing = 7;
+  const xStart = Math.floor((cx - wallReach) / spacing) * spacing;
+  const xEnd = cx + wallReach;
+  const yTop = cy - 8 - wallReach;
+  const yBot = cy - 8 + wallReach;
+  ctx.beginPath();
+  for (let hx = xStart - wallReach * 2; hx <= xEnd + wallReach * 2; hx += spacing) {
+    ctx.moveTo(hx, yBot);
+    ctx.lineTo(hx + (yBot - yTop), yTop);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // Burn wall ink outlines cleanly within circle without wall-rect clipping edges
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy - 8, wallReach, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.strokeStyle = wallFireGrad;
+  ctx.lineWidth = 2.2;
+  for (const wz of wallZones) {
+    if (
+      wz.x + wz.w < cx - wallReach ||
+      wz.x > cx + wallReach ||
+      wz.y + wz.h < cy - wallReach ||
+      wz.y > cy + wallReach
+    ) {
+      continue;
+    }
+    ctx.strokeRect(wz.x, wz.y, wz.w, wz.h);
+  }
+  ctx.restore();
+}
+
+export function drawOtFireEffect(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  particles: FireParticle[],
+  cfg: WorldConfig,
+  progress: number,
+  time: number,
+  layer: 'back' | 'front' = 'back'
+) {
+  if (progress <= 0.015 && particles.length === 0) return;
+
+  const baseTiles = tiles.filter((t) => !isToneChar(t.char));
+  const refTiles = baseTiles.length > 0 ? baseTiles : tiles;
+
+  if (layer === 'back' && refTiles.length > 0 && progress > 0.015) {
+    const minX = Math.min(...refTiles.map((t) => t.vx));
+    const maxX = Math.max(...refTiles.map((t) => t.vx)) + cfg.tileSize;
+    const minY = Math.min(...refTiles.map((t) => t.vy - t.z));
+    const maxY = Math.max(...refTiles.map((t) => t.vy - t.z + getTileTotalHeight(t.char, cfg)));
+
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const w = maxX - minX;
+    const flicker = 0.88 + 0.12 * Math.sin(time * 17) + 0.06 * Math.cos(time * 29);
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, progress);
+
+    // Volumetric atmospheric fire halo (additive blending via pre-baked sprite)
+    const sprites = getOtFireSprites();
+    ctx.globalCompositeOperation = 'lighter';
+    const haloRx = w * 1.15 * flicker;
+    const haloRy = (maxY - minY) * 1.2;
+    ctx.drawImage(sprites.halo, cx - haloRx, cy - 12 - haloRy, haloRx * 2, haloRy * 2);
+
+    // Base ember bed directly underneath and hugging the "ớt" letters
+    const emberRx = w * 0.72;
+    const emberRy = 22;
+    ctx.drawImage(sprites.emberBed, cx - emberRx, maxY - 13 - emberRy, emberRx * 2, emberRy * 2);
+    ctx.restore();
+  }
+
+  const sprites = getOtFireSprites();
+
+  // 1. Dark smoke plumes (back layer only, drawn with normal blending)
+  if (layer === 'back') {
+    ctx.save();
+    for (const p of particles) {
+      if (p.kind !== 'smoke') continue;
+      const t = Math.max(0, Math.min(1, p.age / p.life));
+      const fade = Math.sin(t * Math.PI) * (1 - t * 0.35);
+      if (fade <= 0.01) continue;
+      const r = p.size * (0.7 + t * 1.35);
+      ctx.globalAlpha = fade;
+      ctx.drawImage(sprites.smoke, p.x - r, p.y - r, r * 2, r * 2);
+    }
+    ctx.restore();
+  }
+
+  // 2. Luminous additive volumetric flame puffs & sparks
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (const p of particles) {
+    if (p.kind === 'smoke') continue;
+    if (layer === 'front' && !p.front) continue;
+    if (layer === 'back' && p.front) continue;
+
+    const t = Math.max(0, Math.min(1, p.age / p.life));
+    if (t >= 1) continue;
+
+    if (p.kind === 'flame') {
+      const lifeEnv = t < 0.16 ? t / 0.16 : 1 - (t - 0.16) / 0.84;
+      const r = p.size * (0.85 + Math.sin(t * Math.PI) * 0.35) * (1 - t * 0.35);
+      if (r <= 1 || lifeEnv <= 0.01) continue;
+
+      const stretchY = 1.38 + (1 - t) * 0.35;
+      const swayTilt = Math.sin(time * 9 + p.seed) * 0.18;
+      const sprite =
+        t < 0.25 ? sprites.flameCore : t < 0.6 ? sprites.flameMid : sprites.flameTip;
+
+      ctx.save();
+      ctx.globalAlpha = lifeEnv;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(swayTilt);
+      ctx.scale(1, stretchY);
+      ctx.drawImage(sprite, -r, -r, r * 2, r * 2);
+      ctx.restore();
+    } else if (p.kind === 'spark') {
+      const alpha = (1 - t) * (t < 0.1 ? t / 0.1 : 1);
+      if (alpha <= 0.02) continue;
+      const tailX = p.x - p.vx * 0.032;
+      const tailY = p.y - p.vy * 0.032;
+
+      ctx.strokeStyle = t < 0.4 ? `rgba(255, 235, 130, ${alpha})` : `rgba(249, 115, 22, ${alpha})`;
+      ctx.lineWidth = Math.max(0.8, p.size * (1 - t * 0.4));
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(255, 248, 200, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0.7, p.size * 0.6), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+export function drawSpotlightOverlay(
+  ctx: CanvasRenderingContext2D,
+  worldWidth: number,
+  cameraY: number,
+  viewH: number,
+  spotX: number,
+  spotY: number,
+  spotRadius: number,
+  dimAlpha: number,
+  time: number,
+  coverBounds?: { left: number; top: number; width: number; height: number }
+) {
+  if (dimAlpha <= 0.01) return;
+  const r = spotRadius + Math.sin(time * 2.1) * 3.5;
+  const a = Math.max(0, Math.min(1, dimAlpha));
+
+  const left = coverBounds?.left ?? -40;
+  const top = coverBounds?.top ?? cameraY - 40;
+  const width = coverBounds?.width ?? worldWidth + 80;
+  const height = coverBounds?.height ?? viewH + 80;
+
+  ctx.save();
+
+  // 1. Full-viewport smooth radial darkness spotlight (zero harsh cutout edge)
+  const outerR = r * 1.48;
+  const maskGrad = ctx.createRadialGradient(spotX, spotY, r * 0.25, spotX, spotY, outerR);
+  maskGrad.addColorStop(0, 'rgba(20, 12, 8, 0)');
+  maskGrad.addColorStop(0.46, 'rgba(20, 12, 8, 0)');
+  maskGrad.addColorStop(0.64, `rgba(20, 12, 8, ${0.18 * a})`);
+  maskGrad.addColorStop(0.8, `rgba(20, 12, 8, ${0.56 * a})`);
+  maskGrad.addColorStop(0.92, `rgba(20, 12, 8, ${0.8 * a})`);
+  maskGrad.addColorStop(1, `rgba(20, 12, 8, ${0.88 * a})`);
+  ctx.fillStyle = maskGrad;
+  ctx.fillRect(left, top, width, height);
+
+  // 2. Delicate theatrical top-down stage light cone onto "tác"
+  const beamTopY = top - 20;
+  const beamGrad = ctx.createLinearGradient(spotX, beamTopY, spotX, spotY + r * 0.7);
+  beamGrad.addColorStop(0, `rgba(255, 254, 248, ${0.13 * a})`);
+  beamGrad.addColorStop(0.65, `rgba(255, 254, 248, ${0.06 * a})`);
+  beamGrad.addColorStop(1, 'rgba(255, 254, 248, 0)');
+  ctx.fillStyle = beamGrad;
+  ctx.beginPath();
+  ctx.moveTo(spotX - r * 0.32, beamTopY);
+  ctx.lineTo(spotX + r * 0.32, beamTopY);
+  ctx.lineTo(spotX + r * 1.05, spotY + r * 0.55);
+  ctx.lineTo(spotX - r * 1.05, spotY + r * 0.55);
+  ctx.closePath();
+  ctx.fill();
+
+  // 3. Soft bright halo lift centered directly over the illuminated word
+  const glowGrad = ctx.createRadialGradient(spotX, spotY, 8, spotX, spotY, r * 0.9);
+  glowGrad.addColorStop(0, `rgba(255, 254, 248, ${0.12 * a})`);
+  glowGrad.addColorStop(0.65, `rgba(255, 254, 248, ${0.04 * a})`);
+  glowGrad.addColorStop(1, 'rgba(255, 254, 248, 0)');
+  ctx.fillStyle = glowGrad;
+  ctx.beginPath();
+  ctx.arc(spotX, spotY, r * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+export function drawPagedDialogueBubble(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  text: string,
+  step: number,
+  totalSteps: number,
+  popProgress: number,
+  hoveredArrow: 'prev' | 'next' | null,
+  time = 0,
+  allowNextOnLast = false,
+  minTopY = 12
+): { prevRect: HintChoiceRect; nextRect: HintChoiceRect } | null {
+  if (tiles.length === 0 || popProgress <= 0.01) return null;
+
+  const minX = Math.min(...tiles.map((t) => t.vx));
+  const maxX = Math.max(...tiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...tiles.map((t) => t.vy - t.z));
+
+  const cx = (minX + maxX) / 2;
+  const gentleBob = Math.sin(time * 2.6) * 1.8;
+  const bottomY = minY - 14 + gentleBob;
+
+  ctx.save();
+  const dialogueRuns = parseBoldRuns(text);
+  const textW = measureRichLine(ctx, dialogueRuns, 16.5);
+
+  const arrowW = 28;
+  const arrowH = 26;
+  const sideGap = 10;
+  const padX = 12;
+  const bw = Math.max(210, padX * 2 + arrowW * 2 + sideGap * 2 + textW);
+  const bh = 46;
+
+  const clampedCx = Math.max(bw / 2 + 14, Math.min(cfg.worldWidth - bw / 2 - 14, cx));
+  const bx = clampedCx - bw / 2;
+  const desiredBy = Math.max(minTopY, bottomY - bh - 12);
+  const by = resolveBubbleY(bx, desiredBy, bw, bh, minTopY);
+
+  const scale = 0.78 + 0.22 * popProgress;
+  ctx.globalAlpha = Math.min(1, popProgress * 1.25);
+  ctx.translate(clampedCx, by + bh);
+  ctx.scale(scale, scale);
+  ctx.translate(-clampedCx, -(by + bh));
+
+  const dlgSeed = Math.round(tiles[0].seed + bw + 333);
+  // Drop shadow
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
+  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, dlgSeed + 1, 0.9);
+  ctx.fill();
+
+  // Bubble fill & tail
+  ctx.fillStyle = '#fffef8';
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
+  ctx.fill();
+
+  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
+  ctx.beginPath();
+  ctx.moveTo(tailX - 7, by + bh - 1);
+  ctx.lineTo(cx, by + bh + 11);
+  ctx.lineTo(tailX + 7, by + bh - 1);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.1;
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
+  ctx.stroke();
+
+  ctx.fillStyle = '#fffef8';
+  ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
+  ctx.strokeStyle = '#261810';
+  sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, dlgSeed + 5, 0.7, false);
+  sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, dlgSeed + 6, 0.7, false);
+
+  // Previous / Next clickable arrow buttons flanking the single-line text
+  const arrowY = by + (bh - arrowH) / 2;
+  const prevRect: HintChoiceRect = { x: bx + padX, y: arrowY, w: arrowW, h: arrowH };
+  const nextRect: HintChoiceRect = { x: bx + bw - padX - arrowW, y: arrowY, w: arrowW, h: arrowH };
+
+  const canPrev = step > 0;
+  const canNext = allowNextOnLast ? step < totalSteps : step < totalSteps - 1;
+
+  const drawArrowBtn = (
+    rect: HintChoiceRect,
+    dir: 'prev' | 'next',
+    enabled: boolean,
+    hovered: boolean,
+    aSeed: number
+  ) => {
+    ctx.save();
+    ctx.globalAlpha *= enabled ? 1 : 0.28;
+    const lift = enabled && hovered ? -1.2 : 0;
+
+    ctx.fillStyle = enabled && hovered ? '#261810' : '#fffef8';
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.7;
+    traceSketchRoundRect(ctx, rect.x, rect.y + lift, rect.w, rect.h, 7, aSeed, 0.95);
+    ctx.fill();
+    ctx.stroke();
+
+    const acx = rect.x + rect.w / 2;
+    const acy = rect.y + lift + rect.h / 2;
+    ctx.strokeStyle = enabled && hovered ? '#fffef8' : '#261810';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (dir === 'prev') {
+      sketchLine(ctx, acx + 2.5, acy - 5, acx - 3, acy, aSeed + 2, 0.55, false);
+      sketchLine(ctx, acx - 3, acy, acx + 2.5, acy + 5, aSeed + 3, 0.55, false);
+    } else {
+      sketchLine(ctx, acx - 2.5, acy - 5, acx + 3, acy, aSeed + 2, 0.55, false);
+      sketchLine(ctx, acx + 3, acy, acx - 2.5, acy + 5, aSeed + 3, 0.55, false);
+    }
+    ctx.restore();
+  };
+
+  drawArrowBtn(prevRect, 'prev', canPrev, hoveredArrow === 'prev', dlgSeed + 41);
+  drawArrowBtn(nextRect, 'next', canNext, hoveredArrow === 'next', dlgSeed + 51);
+
+  // Single-line dialogue text centered between the two arrows
+  ctx.fillStyle = '#261810';
+  drawRichLineCentered(ctx, dialogueRuns, bx + bw / 2, by + bh / 2 + 1.5, 16.5);
+
+  ctx.restore();
+  return { prevRect, nextRect };
+}
+
+export function drawAcDevilHorns(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  progress: number,
+  time: number
+) {
+  if (progress <= 0.02 || tiles.length === 0) return;
+  const baseTiles = tiles
+    .filter((t) => !isToneChar(t.char))
+    .sort((a, b) => a.vx - b.vx);
+  if (baseTiles.length === 0) return;
+
+  const leftTile = baseTiles[0];
+  const rightTile = baseTiles[baseTiles.length - 1];
+  const eased = 1 - Math.pow(1 - Math.min(1, progress), 2.4);
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const hornBoil = boilOn ? (boil === 1 ? 0.045 : boil === 2 ? -0.045 : 0.01) : 0;
+  const wiggle = Math.sin(time * 5.2) * 0.04 * eased + hornBoil * eased;
+
+  const drawHorn = (anchorX: number, anchorY: number, dir: -1 | 1) => {
+    ctx.save();
+    ctx.translate(anchorX, anchorY);
+    ctx.scale(dir * eased, eased);
+    ctx.rotate(wiggle);
+
+    // Shadow
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(-2, 4);
+    ctx.quadraticCurveTo(20, -2, 32, -32);
+    ctx.quadraticCurveTo(10, -14, -4, -9);
+    ctx.closePath();
+    ctx.fill();
+
+    // Bold black-ink devil horn body
+    ctx.fillStyle = '#261810';
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-2, 5);
+    ctx.bezierCurveTo(16, 2, 29, -12, 32, -34);
+    ctx.bezierCurveTo(22, -21, 10, -14, -3, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // White specular ink arc & horn ridge ticks
+    ctx.strokeStyle = '#fffef8';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(4, -5);
+    ctx.quadraticCurveTo(18, -11, 25, -24);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(8, -2);
+    ctx.lineTo(6, -8);
+    ctx.moveTo(16, -7);
+    ctx.lineTo(13, -13);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  // Sprout from the left side of the first letter and right side of the last letter
+  drawHorn(leftTile.vx + 2, leftTile.vy - leftTile.z + 12, -1);
+  drawHorn(rightTile.vx + cfg.tileSize - 2, rightTile.vy - rightTile.z + 12, 1);
+}
+
+export function drawCaSingingNotes(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  progress: number,
+  time: number
+) {
+  if (progress <= 0.02 || tiles.length === 0) return;
+  const baseTiles = tiles.filter((t) => !isToneChar(t.char));
+  const refTiles = baseTiles.length > 0 ? baseTiles : tiles;
+  const minX = Math.min(...refTiles.map((t) => t.vx));
+  const maxX = Math.max(...refTiles.map((t) => t.vx)) + cfg.tileSize;
+  const topY = Math.min(...refTiles.map((t) => t.vy - t.z));
+  const cx = (minX + maxX) / 2;
+
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const notes = [
+    { glyph: '♪', phase: 0.0, ox: -34, drift: -16, amp: 10, size: 24, speed: 0.62, tilt: -0.18 },
+    { glyph: '♫', phase: 0.22, ox: 26, drift: 18, amp: 12, size: 25, speed: 0.56, tilt: 0.16 },
+    { glyph: '♩', phase: 0.45, ox: -4, drift: -10, amp: 9, size: 22, speed: 0.68, tilt: -0.1 },
+    { glyph: '♬', phase: 0.68, ox: 12, drift: 22, amp: 11, size: 23, speed: 0.59, tilt: 0.14 },
+    { glyph: '♪', phase: 0.86, ox: -22, drift: -20, amp: 13, size: 21, speed: 0.64, tilt: -0.22 },
+  ];
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    const t = (time * n.speed + n.phase) % 1;
+    const fadeIn = Math.min(1, t / 0.16);
+    const fadeOut = t > 0.72 ? Math.max(0, 1 - (t - 0.72) / 0.28) : 1;
+    const alpha = progress * fadeIn * fadeOut * 0.92;
+    if (alpha <= 0.02) continue;
+
+    const nx = cx + n.ox + t * n.drift + Math.sin(time * 3.1 + i * 1.9) * n.amp;
+    const ny = topY - 10 - t * 92;
+    const sc = (0.72 + Math.sin(Math.min(1, t * 2.1) * Math.PI * 0.5) * 0.36) * (0.85 + 0.15 * progress);
+    const boilRot = boilOn ? (boil === 1 ? 0.05 : boil === 2 ? -0.05 : 0) : 0;
+    const rot = n.tilt + Math.sin(time * 3.6 + i * 2.3) * 0.16 + boilRot;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(nx, ny);
+    ctx.rotate(rot);
+    ctx.scale(sc, sc);
+    ctx.font = `700 ${n.size}px "Segoe UI Symbol", "Apple Symbols", "DejaVu Sans", sans-serif`;
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = 'rgba(255, 254, 248, 0.92)';
+    ctx.strokeText(n.glyph, 0, 0);
+    ctx.fillStyle = '#261810';
+    ctx.fillText(n.glyph, 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+let friedFishSprite: HTMLCanvasElement | null = null;
+let friedFishLoading = false;
+
+function getFriedFishCutoutSprite(): HTMLCanvasElement | null {
+  if (friedFishSprite) return friedFishSprite;
+  if (friedFishLoading || typeof window === 'undefined') return null;
+  friedFishLoading = true;
+
+  const img = new Image();
+  img.referrerPolicy = 'no-referrer';
+  img.onload = () => {
+    try {
+      const maxDim = 320;
+      const ratio = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const w = Math.max(1, Math.round(img.naturalWidth * ratio));
+      const h = Math.max(1, Math.round(img.naturalHeight * ratio));
+
+      const raw = document.createElement('canvas');
+      raw.width = w;
+      raw.height = h;
+      const rctx = raw.getContext('2d', { willReadFrequently: true });
+      if (!rctx) return;
+      rctx.drawImage(img, 0, 0, w, h);
+
+      const imgData = rctx.getImageData(0, 0, w, h);
+      const data = imgData.data;
+      const visited = new Uint8Array(w * h);
+      const stack = new Int32Array(w * h);
+      let sp = 0;
+
+      const isBg = (idx: number) => {
+        const p = idx * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        // Studio backdrop is near-white and low-saturation gray (including soft edge shadow)
+        return mn > 205 && mx - mn < 26;
+      };
+
+      const pushIfBg = (x: number, y: number) => {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        const idx = y * w + x;
+        if (visited[idx]) return;
+        if (isBg(idx)) {
+          visited[idx] = 1;
+          stack[sp++] = idx;
+        }
+      };
+
+      for (let x = 0; x < w; x++) {
+        pushIfBg(x, 0);
+        pushIfBg(x, h - 1);
+      }
+      for (let y = 0; y < h; y++) {
+        pushIfBg(0, y);
+        pushIfBg(w - 1, y);
+      }
+
+      while (sp > 0) {
+        const idx = stack[--sp];
+        const p = idx * 4;
+        data[p + 3] = 0;
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0) pushIfBg(x - 1, y);
+        if (x < w - 1) pushIfBg(x + 1, y);
+        if (y > 0) pushIfBg(x, y - 1);
+        if (y < h - 1) pushIfBg(x, y + 1);
+      }
+
+      // Soften the 1px halo touching transparent pixels
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = y * w + x;
+          const p = idx * 4;
+          if (data[p + 3] === 0) continue;
+          const touchesEmpty =
+            data[(idx - 1) * 4 + 3] === 0 ||
+            data[(idx + 1) * 4 + 3] === 0 ||
+            data[(idx - w) * 4 + 3] === 0 ||
+            data[(idx + w) * 4 + 3] === 0;
+          if (touchesEmpty) {
+            const mx = Math.max(data[p], data[p + 1], data[p + 2]);
+            const mn = Math.min(data[p], data[p + 1], data[p + 2]);
+            if (mn > 175 && mx - mn < 32) {
+              data[p + 3] = Math.round(data[p + 3] * 0.25);
+            }
+          }
+        }
+      }
+
+      rctx.putImageData(imgData, 0, 0);
+
+      // Crop tight to visible fried fish pixels
+      let minX = w;
+      let minY = h;
+      let maxX = 0;
+      let maxY = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (data[(y * w + x) * 4 + 3] > 24) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX > minX && maxY > minY) {
+        const pad = 4;
+        minX = Math.max(0, minX - pad);
+        minY = Math.max(0, minY - pad);
+        maxX = Math.min(w - 1, maxX + pad);
+        maxY = Math.min(h - 1, maxY + pad);
+        const cw = maxX - minX + 1;
+        const ch = maxY - minY + 1;
+        const cropped = document.createElement('canvas');
+        cropped.width = cw;
+        cropped.height = ch;
+        const cctx = cropped.getContext('2d');
+        if (cctx) {
+          cctx.drawImage(raw, minX, minY, cw, ch, 0, 0, cw, ch);
+          friedFishSprite = cropped;
+          return;
+        }
+      }
+      friedFishSprite = raw;
+    } catch {
+      // Fallback: ignore cutout failure safely
+    }
+  };
+  img.src = friedFishPhotoUrl;
+  return null;
+}
+
+export function drawCaSacFriedFish(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  progress: number,
+  isHovered: boolean,
+  time: number
+) {
+  if (progress <= 0.02 || tiles.length === 0) return;
+  const sprite = getFriedFishCutoutSprite();
+  const baseTiles = tiles.filter((t) => !isToneChar(t.char));
+  const refTiles = baseTiles.length > 0 ? baseTiles : tiles;
+  const minX = Math.min(...refTiles.map((t) => t.vx));
+  const maxX = Math.max(...refTiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...refTiles.map((t) => t.vy - t.z));
+  const maxY = Math.max(...refTiles.map((t) => t.vy - t.z + cfg.tileSize + cfg.tileDepth));
+
+  const cx = (minX + maxX) / 2;
+  const hoverLift = isHovered ? 5 : 0;
+  const cy = (minY + maxY) / 2 - hoverLift + Math.sin(time * 2.6) * 1.6 * progress;
+  const s = (0.65 + 0.35 * progress) * (isHovered ? 1.08 : 1);
+
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const fishTilt = boilOn ? (boil === 1 ? 0.022 : boil === 2 ? -0.022 : 0) : 0;
+
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, progress * 1.15);
+  ctx.translate(cx, cy);
+  if (fishTilt !== 0) ctx.rotate(fishTilt);
+  ctx.scale(s, s);
+
+  // Soft ground shadow under the floating real fried fish photo
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(0, 30 + hoverLift * 0.45, 58, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (isHovered) {
+    ctx.strokeStyle = 'rgba(180, 83, 9, 0.55)';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 70, 42, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (sprite) {
+    const drawW = 136;
+    const drawH = drawW * (sprite.height / Math.max(1, sprite.width));
+    ctx.save();
+    ctx.shadowColor = 'rgba(38, 24, 16, 0.26)';
+    ctx.shadowBlur = isHovered ? 12 : 6;
+    ctx.shadowOffsetY = isHovered ? 6 : 3;
+    ctx.drawImage(sprite, -drawW / 2, -drawH / 2 + 2, drawW, drawH);
+    ctx.restore();
+  } else {
+    // Brief subtle placeholder ellipse while photo decodes on first frame
+    ctx.fillStyle = '#d97706';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 48, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Rising warm sizzle squiggles
+  ctx.strokeStyle = 'rgba(180, 83, 9, 0.48)';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  for (let i = -1; i <= 1; i += 2) {
+    const p = time * 3 + i;
+    ctx.beginPath();
+    ctx.moveTo(i * 18, -32);
+    ctx.quadraticCurveTo(i * 18 + Math.sin(p) * 4, -40, i * 18 - Math.sin(p) * 3, -47);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function drawFloorCandy(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  popAnim: number,
+  isHovered: boolean,
+  time: number
+) {
+  if (popAnim <= 0.01) return;
+  const s = Math.min(1.08, popAnim) * (isHovered ? 1.12 : 1);
+  const bob = Math.sin(time * 3.4) * 2.5;
+  const lift = isHovered ? -3 : 0;
+
+  ctx.save();
+  ctx.translate(x, y + bob + lift);
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
+  ctx.beginPath();
+  ctx.ellipse(0, 18 - bob * 0.4, 24 * s, 7 * s, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const candyBoilTilt = boilOn ? (boil === 1 ? 0.045 : boil === 2 ? -0.045 : 0) : 0;
+  ctx.rotate(-0.22 + Math.sin(time * 2.2) * 0.04 + candyBoilTilt);
+  ctx.scale(s, s);
+
+  const ink = isHovered ? '#b91c1c' : '#261810';
+  // Left & right twisted candy wrapper tails
+  ctx.fillStyle = '#fffef8';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.1;
+  ctx.lineJoin = 'round';
+
+  const drawTail = (dir: -1 | 1) => {
+    ctx.beginPath();
+    ctx.moveTo(dir * 13, 0);
+    ctx.lineTo(dir * 27, -10);
+    ctx.lineTo(dir * 25, 0);
+    ctx.lineTo(dir * 28, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  };
+  drawTail(-1);
+  drawTail(1);
+
+  // Candy center body
+  ctx.fillStyle = '#fffef8';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 15, 11.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp diagonal stripes inside candy (white stays white, stripes in dark ink/crimson)
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = '#991b1b';
+  ctx.lineWidth = 3.2;
+  for (let sx = -14; sx <= 14; sx += 9) {
+    ctx.beginPath();
+    ctx.moveTo(sx - 5, 13);
+    ctx.lineTo(sx + 6, -13);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 15, 11.5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Sparkle twinkles around candy
+  const sp = 0.55 + 0.45 * Math.sin(time * 5);
+  ctx.strokeStyle = `rgba(38, 24, 16, ${0.55 * sp})`;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-22, -16);
+  ctx.lineTo(-22, -10);
+  ctx.moveTo(-25, -13);
+  ctx.lineTo(-19, -13);
+  ctx.moveTo(21, -18);
+  ctx.lineTo(21, -13);
+  ctx.moveTo(18.5, -15.5);
+  ctx.lineTo(23.5, -15.5);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+export interface SandGrain {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  floorY: number;
+  size: number;
+  settled: boolean;
+  tone: number;
+  zone: 'room1' | 'hallway' | 'room2' | 'hallway2' | 'room3' | 'hallway3' | 'room4';
+}
+
+export function drawCatSandGrains(
+  ctx: CanvasRenderingContext2D,
+  grains: SandGrain[],
+  _alreadySorted = false
+) {
+  if (grains.length === 0) return;
+
+  ctx.save();
+  // Batched soft ground shadows under settled sand grains (single path fill for high FPS)
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.11)';
+  ctx.beginPath();
+  for (let i = 0; i < grains.length; i++) {
+    const g = grains[i];
+    if (!g.settled) continue;
+    const rx = g.size * 1.45;
+    ctx.moveTo(g.x + 0.8 + rx, g.y + 1.4);
+    ctx.ellipse(g.x + 0.8, g.y + 1.4, rx, g.size * 0.85, 0, 0, Math.PI * 2);
+  }
+  ctx.fill();
+
+  // Batched fill passes by tone so thousands of sand grains stay smooth at 60fps
+  const toneColors = ['#261810', '#9a7438', '#cfa357'];
+  for (let tone = 0; tone < 3; tone++) {
+    ctx.fillStyle = toneColors[tone];
+    ctx.beginPath();
+    for (let i = 0; i < grains.length; i++) {
+      const g = grains[i];
+      if (g.tone !== tone) continue;
+      ctx.moveTo(g.x + g.size, g.y);
+      ctx.arc(g.x, g.y, g.size, 0, Math.PI * 2);
+    }
+    ctx.fill();
+  }
+
+  // Crisp subtle ink rim only on larger light/medium grains
+  ctx.strokeStyle = 'rgba(38, 24, 16, 0.45)';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  for (let i = 0; i < grains.length; i++) {
+    const g = grains[i];
+    if (g.tone === 0 || g.size < 1.9) continue;
+    ctx.moveTo(g.x + g.size, g.y);
+    ctx.arc(g.x, g.y, g.size, 0, Math.PI * 2);
+  }
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+export interface WaterZoneRect {
+  minX: number;
+  maxX: number;
+  floorY: number;
+}
+
+export function drawTuaSacWaterDrops(
+  ctx: CanvasRenderingContext2D,
+  drops: SandGrain[],
+  timeSec: number,
+  zoneRects: Partial<Record<string, WaterZoneRect>>
+) {
+  if (drops.length === 0) return;
+
+  ctx.save();
+
+  // 1) Group pool drops by zone to draw a smooth connected translucent liquid body
+  const BIN_W = 10;
+  const POOL_SLICE_H = 1.65;
+  const byZone = new Map<string, SandGrain[]>();
+  const airborne: SandGrain[] = [];
+  const settledCounts = new Map<string, number>();
+
+  for (let i = 0; i < drops.length; i++) {
+    const d = drops[i];
+    if (d.settled) {
+      settledCounts.set(d.zone, (settledCounts.get(d.zone) ?? 0) + 1);
+    }
+  }
+
+  for (let i = 0; i < drops.length; i++) {
+    const d = drops[i];
+    const rect = zoneRects[d.zone];
+    if (d.settled) {
+      let arr = byZone.get(d.zone);
+      if (!arr) {
+        arr = [];
+        byZone.set(d.zone, arr);
+      }
+      arr.push(d);
+      continue;
+    }
+    const approxPoolH = rect
+      ? ((settledCounts.get(d.zone) ?? 0) * POOL_SLICE_H) /
+        Math.max(1, (rect.maxX - rect.minX) / BIN_W)
+      : 0;
+    const isNearPool = d.y >= d.floorY - approxPoolH - 10;
+    if (!isNearPool) {
+      airborne.push(d);
+      continue;
+    }
+    let arr = byZone.get(d.zone);
+    if (!arr) {
+      arr = [];
+      byZone.set(d.zone, arr);
+    }
+    arr.push(d);
+    if (Math.hypot(d.vx, d.vy) > 95) {
+      airborne.push(d);
+    }
+  }
+
+  for (const [zoneKey, zDrops] of byZone) {
+    const rect = zoneRects[zoneKey];
+    if (!rect || zDrops.length === 0) continue;
+    const minX = rect.minX;
+    const maxX = rect.maxX;
+    const floorY = rect.floorY;
+    const numBins = Math.max(4, Math.ceil((maxX - minX) / BIN_W) + 1);
+    const heights = new Float32Array(numBins);
+
+    for (let i = 0; i < zDrops.length; i++) {
+      const d = zDrops[i];
+      // Contribute slightly broader Gaussian kernel so liquid merges seamlessly
+      const pos = (d.x - minX) / BIN_W;
+      const bi = Math.floor(pos);
+      const frac = pos - bi;
+      const weight = d.settled ? POOL_SLICE_H : POOL_SLICE_H * 0.65;
+      if (bi >= 0 && bi < numBins) heights[bi] += weight * (1 - frac);
+      if (bi + 1 >= 0 && bi + 1 < numBins) heights[bi + 1] += weight * frac;
+    }
+
+    // Two box-smooth passes for organic curved surface tension (no boxy steps!)
+    const tmp = new Float32Array(numBins);
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < numBins; i++) {
+        const l = i > 0 ? heights[i - 1] : heights[i];
+        const c = heights[i];
+        const r = i + 1 < numBins ? heights[i + 1] : heights[i];
+        tmp[i] = l * 0.25 + c * 0.5 + r * 0.25;
+      }
+      heights.set(tmp);
+    }
+
+    // Find max depth for gradient scaling
+    let maxH = 0;
+    for (let i = 0; i < numBins; i++) {
+      if (heights[i] > maxH) maxH = heights[i];
+    }
+    if (maxH > 0.35) {
+      // Build contiguous non-dry segments so separate puddles stay separate while merging naturally
+      let segStart = -1;
+      const renderSegment = (sIdx: number, eIdx: number) => {
+        if (eIdx < sIdx) return;
+        const pts: { x: number; y: number }[] = [];
+        for (let i = sIdx; i <= eIdx; i++) {
+          const x = Math.min(maxX, Math.max(minX, minX + i * BIN_W));
+          const h = heights[i];
+          const wave =
+            h > 1.2
+              ? Math.sin(x * 0.042 + timeSec * 3.4) * Math.min(1.6, h * 0.14) +
+                Math.sin(x * 0.095 - timeSec * 4.8) * Math.min(0.75, h * 0.07)
+              : 0;
+          pts.push({ x, y: floorY - Math.max(0.5, h + wave) });
+        }
+        const leftEdgeX = Math.max(minX, minX + (sIdx - 0.5) * BIN_W);
+        const rightEdgeX = Math.min(maxX, minX + (eIdx + 0.5) * BIN_W);
+
+        // Smooth closed water body path
+        const buildTopCurve = () => {
+          ctx.moveTo(leftEdgeX, floorY);
+          ctx.quadraticCurveTo(leftEdgeX, pts[0].y, pts[0].x, pts[0].y);
+          for (let k = 0; k < pts.length - 1; k++) {
+            const p0 = pts[k];
+            const p1 = pts[k + 1];
+            const mx = (p0.x + p1.x) * 0.5;
+            const my = (p0.y + p1.y) * 0.5;
+            ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
+          }
+          const last = pts[pts.length - 1];
+          ctx.quadraticCurveTo(last.x, last.y, rightEdgeX, floorY);
+        };
+
+        const topGradY = floorY - Math.max(12, maxH);
+        const bodyGrad = ctx.createLinearGradient(0, topGradY, 0, floorY);
+        bodyGrad.addColorStop(0, 'rgba(125, 211, 252, 0.54)');
+        bodyGrad.addColorStop(0.28, 'rgba(56, 189, 248, 0.62)');
+        bodyGrad.addColorStop(0.72, 'rgba(37, 99, 235, 0.68)');
+        bodyGrad.addColorStop(1, 'rgba(29, 78, 216, 0.78)');
+
+        ctx.beginPath();
+        buildTopCurve();
+        ctx.closePath();
+        ctx.fillStyle = bodyGrad;
+        ctx.fill();
+
+        // Subtle shimmering caustic light ribbons inside the pool
+        if (maxH > 6) {
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = 'rgba(224, 242, 254, 0.28)';
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          for (let rx = leftEdgeX + 18; rx < rightEdgeX - 18; rx += 54) {
+            const shift = Math.sin(timeSec * 2.1 + rx * 0.05) * 10;
+            const ry = floorY - maxH * (0.28 + 0.18 * Math.sin(rx * 0.11 + timeSec));
+            ctx.beginPath();
+            ctx.moveTo(rx + shift, ry);
+            ctx.lineTo(rx + shift + 22, ry - 0.5);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Glossy meniscus foam highlight hugging the water surface
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y + 0.6);
+        for (let k = 0; k < pts.length - 1; k++) {
+          const p0 = pts[k];
+          const p1 = pts[k + 1];
+          ctx.quadraticCurveTo(p0.x, p0.y + 0.6, (p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5 + 0.6);
+        }
+        const lastP = pts[pts.length - 1];
+        ctx.lineTo(lastP.x, lastP.y + 0.6);
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.9)';
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Faint crisp top contour so the liquid reads clearly against warm bright paper
+        ctx.strokeStyle = 'rgba(30, 64, 175, 0.34)';
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+      };
+
+      for (let i = 0; i < numBins; i++) {
+        if (heights[i] > 0.35) {
+          if (segStart === -1) segStart = i;
+        } else if (segStart !== -1) {
+          renderSegment(segStart, i - 1);
+          segStart = -1;
+        }
+      }
+      if (segStart !== -1) {
+        renderSegment(segStart, numBins - 1);
+      }
+    }
+  }
+
+  // 2) Airborne / splashing droplets stretched into velocity-aligned teardrops
+  for (let i = 0; i < airborne.length; i++) {
+    const d = airborne[i];
+    const speed = Math.hypot(d.vx, d.vy);
+    const baseR = d.size * 1.1;
+    const stretch = Math.min(2.9, 1 + speed / 260);
+    const ang = speed > 8 ? Math.atan2(d.vy, d.vx) : Math.PI * 0.5;
+
+    ctx.save();
+    ctx.translate(d.x, d.y);
+    ctx.rotate(ang);
+
+    ctx.fillStyle =
+      d.tone === 0
+        ? 'rgba(37, 99, 235, 0.78)'
+        : d.tone === 1
+          ? 'rgba(56, 189, 248, 0.82)'
+          : 'rgba(186, 230, 253, 0.88)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, baseR * stretch, baseR * (0.95 / Math.sqrt(stretch)), 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (d.size >= 1.8) {
+      ctx.fillStyle = 'rgba(255, 254, 248, 0.75)';
+      ctx.beginPath();
+      ctx.arc(baseR * 0.32, -baseR * 0.25, Math.max(0.65, baseR * 0.28), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+export function drawQuoShadowSwipe(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  cameraY: number,
+  progress: number
+) {
+  if (progress <= 0 || progress >= 1) return;
+
+  // Snappy ease-in-out sweep
+  const ease =
+    progress < 0.5
+      ? 4 * progress * progress * progress
+      : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+
+  // Pivot anchored just outside the bottom-left corner of the viewport
+  const pivotX = -22;
+  const pivotY = cameraY + viewH + 22;
+
+  // Strictly clockwise rotation in canvas space (+angle = clockwise):
+  // starts pointing up-left (offscreen), sweeps across the whole screen, exits below-right
+  const startAngle = -Math.PI * 0.94;
+  const endAngle = Math.PI * 0.16;
+  const angle = startAngle + (endAngle - startAngle) * ease;
+
+  const armLen = Math.hypot(viewW, viewH) * 1.38;
+
+  const traceArm = () => {
+    ctx.beginPath();
+    ctx.moveTo(-40, -68);
+    ctx.bezierCurveTo(armLen * 0.24, -84, armLen * 0.68, -96, armLen, -52);
+    ctx.arc(armLen, 0, 52, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.bezierCurveTo(armLen * 0.68, 96, armLen * 0.24, 84, -40, 68);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  ctx.translate(pivotX, pivotY);
+  ctx.rotate(angle);
+
+  // Soft outer blur like an out-of-focus close-up silhouette right in front of the viewer
+  const prevFilter = ctx.filter;
+  const supportsFilter = typeof prevFilter === 'string';
+  if (supportsFilter) {
+    ctx.filter = 'blur(18px)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    traceArm();
+    ctx.fill();
+
+    // Pure pitch-black solid core with softly blurred rim
+    ctx.filter = 'blur(9px)';
+    ctx.fillStyle = '#000000';
+    traceArm();
+    ctx.fill();
+
+    ctx.filter = 'none';
+  }
+  // If browser ignores ctx.filter (older iOS Safari < 17), draw layered soft pure-black silhouette
+  if (!supportsFilter) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+    ctx.save();
+    ctx.scale(1, 1.38);
+    traceArm();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    ctx.save();
+    ctx.scale(1, 1.18);
+    traceArm();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = '#000000';
+    traceArm();
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+interface OtFireSprites {
+  halo: HTMLCanvasElement;
+  emberBed: HTMLCanvasElement;
+  smoke: HTMLCanvasElement;
+  flameCore: HTMLCanvasElement;
+  flameMid: HTMLCanvasElement;
+  flameTip: HTMLCanvasElement;
+}
+
+let cachedOtFireSprites: OtFireSprites | null = null;
+
+function makeRadialSprite(size: number, stops: [number, string][]): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const sctx = c.getContext('2d');
+  if (sctx) {
+    const half = size / 2;
+    const g = sctx.createRadialGradient(half, half, 1, half, half, half);
+    for (const [offset, color] of stops) {
+      g.addColorStop(offset, color);
+    }
+    sctx.fillStyle = g;
+    sctx.fillRect(0, 0, size, size);
+  }
+  return c;
+}
+
+function getOtFireSprites(): OtFireSprites {
+  if (cachedOtFireSprites) return cachedOtFireSprites;
+  cachedOtFireSprites = {
+    halo: makeRadialSprite(128, [
+      [0, 'rgba(255, 195, 70, 0.34)'],
+      [0.38, 'rgba(249, 100, 18, 0.24)'],
+      [0.75, 'rgba(195, 30, 15, 0.1)'],
+      [1, 'rgba(195, 30, 15, 0)'],
+    ]),
+    emberBed: makeRadialSprite(96, [
+      [0, 'rgba(255, 240, 165, 0.55)'],
+      [0.5, 'rgba(249, 115, 22, 0.35)'],
+      [1, 'rgba(220, 38, 38, 0)'],
+    ]),
+    smoke: makeRadialSprite(64, [
+      [0, 'rgba(28, 22, 20, 0.28)'],
+      [0.55, 'rgba(45, 38, 34, 0.15)'],
+      [1, 'rgba(45, 38, 34, 0)'],
+    ]),
+    flameCore: makeRadialSprite(64, [
+      [0, 'rgba(255, 252, 225, 0.78)'],
+      [0.35, 'rgba(255, 210, 85, 0.62)'],
+      [0.7, 'rgba(249, 105, 18, 0.34)'],
+      [1, 'rgba(220, 38, 38, 0)'],
+    ]),
+    flameMid: makeRadialSprite(64, [
+      [0, 'rgba(255, 196, 65, 0.64)'],
+      [0.42, 'rgba(249, 102, 16, 0.46)'],
+      [0.78, 'rgba(215, 38, 18, 0.22)'],
+      [1, 'rgba(180, 20, 10, 0)'],
+    ]),
+    flameTip: makeRadialSprite(64, [
+      [0, 'rgba(245, 90, 20, 0.46)'],
+      [0.55, 'rgba(205, 32, 16, 0.28)'],
+      [1, 'rgba(140, 15, 10, 0)'],
+    ]),
+  };
+  return cachedOtFireSprites;
+}
+
+
+

@@ -1,0 +1,79 @@
+export type MobileMode = 'auto' | 'on' | 'off';
+export type PaperTheme = 'newsprint' | 'print';
+
+export interface GameSettings {
+  frameByFrame: boolean;
+  motionBlur: boolean;
+  slowerSpeed: boolean;
+  volume: number; // 0..100
+  mobileMode: MobileMode;
+  paperTheme: PaperTheme;
+  showDictionary: boolean;
+}
+
+const STORAGE_KEY = 'choi-chu-settings-v1';
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  frameByFrame: true,
+  motionBlur: true,
+  slowerSpeed: false,
+  volume: 100,
+  mobileMode: 'auto',
+  paperTheme: 'newsprint',
+  showDictionary: true,
+};
+
+export function loadSettings(): GameSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    const mobileMode: MobileMode =
+      parsed.mobileMode === 'on' || parsed.mobileMode === 'off' || parsed.mobileMode === 'auto'
+        ? parsed.mobileMode
+        : 'auto';
+    const paperTheme: PaperTheme =
+      parsed.paperTheme === 'print' || parsed.paperTheme === 'newsprint'
+        ? parsed.paperTheme
+        : 'newsprint';
+    const volume =
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0, Math.min(100, Math.round(parsed.volume)))
+        : 100;
+    return {
+      frameByFrame:
+        typeof parsed.frameByFrame === 'boolean' ? parsed.frameByFrame : DEFAULT_SETTINGS.frameByFrame,
+      motionBlur:
+        typeof parsed.motionBlur === 'boolean' ? parsed.motionBlur : DEFAULT_SETTINGS.motionBlur,
+      slowerSpeed:
+        typeof parsed.slowerSpeed === 'boolean' ? parsed.slowerSpeed : DEFAULT_SETTINGS.slowerSpeed,
+      volume,
+      mobileMode,
+      paperTheme,
+      showDictionary:
+        typeof parsed.showDictionary === 'boolean'
+          ? parsed.showDictionary
+          : DEFAULT_SETTINGS.showDictionary,
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(settings: GameSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveMobileActive(mode: MobileMode): boolean {
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  if (typeof window === 'undefined') return false;
+  const isCoarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  return isCoarse || window.innerWidth < 768;
+}

@@ -1,0 +1,206 @@
+========================================================================
+TỔNG HỢP TOÀN BỘ NỘI DUNG TRÒ CHƠI: CHƠI CHỮ (PCYNHX)
+========================================================================
+
+1. GIỚI THIỆU CHUNG
+------------------------------------------------------------------------
+- Tên trò chơi: chơi chữ
+- Tác giả: pcynhx
+- Thể loại: Giải đố tương tác chữ tiếng Việt góc nhìn từ trên xuống 2.5D.
+- Phong cách hình ảnh:
+  + Nét vẽ tay tối giản trắng đen trên nền giấy trắng (#ffffff), nét mực đen (#111111), font chữ viết tay Mynerve (các phần và cụm từ in đậm nhấn mạnh trong UI, intro, fact và thoại dùng font Mansalva; các chữ số dùng font Gluten; chú thích "đây là chữ q" dùng font Fuzzy Bubbles).
+  + Các khối chữ 2.5D có mặt trên màu trắng, cạnh đáy gạch chéo và bóng đổ nằm ngay dưới khối.
+  + Các cụm chữ đã ghép thành từ hợp lệ được bao quanh bởi một lớp viền ngoài bo tròn bám sát hình khối (bao gồm cả khối dấu thanh và hình dáng biến đổi; luôn giữ trọn phần dấu kể cả khi đang di chuyển như chữ "tớ").
+  + Quy tắc màu sắc: Tất cả hiệu ứng đổi màu chỉ áp dụng trên phần nét màu đen và xám (viền, chữ cái, gạch chéo); phần nền trắng của khối luôn giữ nguyên màu trắng tinh.
+  + Hộp thoại thường luôn hiển thị gọn trên một dòng duy nhất (tự xuống dòng khi nội dung dài).
+  + Con trỏ chuột vẽ tay trắng đen có độ trễ nhẹ, tự đổi màu khi nằm trên nền tối của intro.
+  + Hiệu ứng motion blur theo hướng chuyển động áp dụng cho mọi thứ di chuyển (khối chữ, góc nhìn/camera, menu trượt, thanh trượt âm lượng, thanh cuộn dọc, chữ logo rơi và con trỏ chuột); có thể bật/tắt trong phần cài đặt.
+  + Hiệu ứng nét vẽ rung frame-by-frame (3 khung hình/giây, mỗi 1/3s) hiển thị rõ rệt trên toàn bộ giao diện và ngay trong khi chơi lẫn đoạn intro (viền nút, khung, hộp thoại nhiều trang/gợi ý, từng ký tự trong khối chữ & intro, nét gạch chéo, lưới sàn/số phòng, viền bao quanh từ, hào quang, vật phẩm đặc biệt, nút điều hướng và con trỏ chuột).
+  + Khung vẽ tay có phần lề an toàn tách riêng vùng cuộn nội dung bên trong, đảm bảo nội dung tràn luôn cắt gọn bên trong lề và không đè lên đường viền mực của khung (trừ hiệu ứng thành tựu tràn khung cố ý).
+
+2. MÀN HÌNH CHÍNH (MENU), CHỌN MÀN & THÀNH TỰU
+------------------------------------------------------------------------
+- Logo 2.5D tương tác & câu đố bí mật mở chọn màn:
+  + Hiển thị chữ "chơi", "chữ" và thẻ tên tác giả "pcynhx" (toàn bộ chữ trên giao diện UI viết thường).
+  + Dấu ngã (~) trên chữ "ư" có chiều cao 1/2 (dạng slab), gắn sát khít phía trên khối "ư", không có khoảng hở gạch chéo hay bóng riêng, nảy và nghiêng đồng bộ cùng khối "ư".
+  + Ban đầu (chỉ ở lần đầu chơi hoặc sau khi chơi lại từ đầu khi chưa có tiến trình lưu), toàn bộ các chữ trên logo đều hiện bình thường như các khối 2.5D và chưa kéo thả được.
+  + Khi người chơi nhấn nút "chơi" trước khi giải: nút "chơi" (biến mất luôn từ đó) và chữ "c" giả (tấm sticker giả làm khối 2.5D) ở "chơi" cùng rơi xuống qua khỏi màn hình để lại chỗ trống nét đứt tĩnh; chữ "c" trong "chữ" mới có thể kéo thả (ở lớp cao nhất), kèm mũi tên cong cố định ở phía sau và dòng chữ cong phía trên "kéo chữ c vào đây để chơi".
+  + Khi kéo chữ "c" từ "chữ" vào chỗ trống ở "chơi", cụm chữ "chơi" hiện viền tạo từ bo tròn xung quanh (giống hiệu ứng ghép từ trong game) rồi màn hình chính trượt sang trái để mở màn hình chọn màn từ bên phải.
+  + Khi quay lại menu từ trong game (đã có tiến trình lưu): câu đố kéo chữ "c" không xuất hiện lại, chữ "c" đã nằm sẵn ở vị trí sau khi được kéo (kèm viền tạo từ quanh "chơi"), hiển thị nút "chơi tiếp" cùng nút chọn màn (biểu tượng lưới ô vuông).
+- Màn hình chọn màn (màn hình riêng): Có nút mũi tên trái ở góc trên trái để quay về màn hình chính (đẩy chữ "c" trượt ra khỏi "chơi"), hiển thị bảng chọn màn gồm 30 ô (hiện tại mở khóa được màn 1, màn 2, màn 3, màn 4; các ô còn lại đang khóa), nút "chơi tiếp" và nút "chơi lại từ đầu".
+- Nút "thành tựu": Mở bảng danh sách thành tựu vẽ tay, hiển thị các thành tựu đã mở khóa và khóa ("???").
+- Chọn lại màn đã chơi (màn 1, 2, 3, 4):
+  + Hiện hộp thoại xác nhận: "chơi lại màn X?" — "bạn có muốn chơi lại màn X từ đầu màn không? các thành tựu trong màn này sẽ bị trừ, còn các màn đã mở vẫn được giữ nguyên." ("hủy" / "đồng ý").
+  + Khi đồng ý chơi lại màn 2, màn 3 hoặc màn 4, toàn bộ chữ được đặt về trạng thái đầu màn đó, nhân vật người chơi được đặt ngay tại cửa vào bên trong màn đó (sẵn sàng di chuyển ngay, không bị kẹt ở cửa cũ đã khóa) và trừ các thành tựu thuộc màn đó.
+- Nút "chơi tiếp": Tiếp tục từ tiến trình đang lưu.
+- Nút "chơi lại từ đầu":
+  + Hiện hộp thoại xác nhận: "chơi lại từ đầu?" — "toàn bộ tiến trình, thành tựu và các màn đã mở sẽ được đặt lại về màn 1." ("hủy" / "xác nhận").
+- Trong khi chơi (góc trên bên trái):
+  + Nút quay về màn hình chính (mũi tên trái).
+  + Nút đặt lại màn hiện tại (mũi tên xoay vòng — đặt lại màn đang chơi và trừ các thành tựu có trong màn đó).
+- Trong khi chơi (góc trên bên phải, cạnh nút cài đặt):
+  + Bộ đếm số từ đã khám phá dạng "số/24" (giữ nền trắng chữ đen, có hiệu ứng nảy/xoay nhẹ khi cập nhật số mới).
+  + Nhấn giữ 3 giây vào bộ đếm để mở bảng "các từ trong màn X", liệt kê toàn bộ từ/easter egg của màn đó và đánh dấu tích bên cạnh các từ đã tìm thấy.
+- Nút "cài đặt" (biểu tượng bánh răng góc trên phải ở menu và trong khi chơi):
+  + Có hiệu ứng nét vẽ rung frame-by-frame (khung, đường gạch đứt, thanh trượt âm thanh, thanh cuộn dọc vẽ tay và biểu tượng bánh răng). Các tiêu đề mục "thị giác", "thính giác", "thiết bị" hiển thị cỡ lớn, nổi bật.
+  + thị giác:
+    - hiệu ứng frame-by-frame (bật/tắt): bật/tắt nét vẽ rung 3 khung hình/giây.
+    - hiệu ứng motion blur (bật/tắt): bật/tắt hiệu ứng làm mờ chuyển động (mặc định bật).
+    - tốc độ chậm hơn (bật/tắt): làm chậm tốc độ chạy chữ intro, màn loading và chuyển động trong trò chơi.
+  + thính giác:
+    - âm thanh (thanh trượt 0%–100%): điều chỉnh âm lượng tổng của toàn bộ hiệu ứng âm thanh (có motion blur khi kéo thanh trượt).
+  + thiết bị:
+    - mobile (tự động / bật / tắt): chế độ đang chọn luôn tô nền đen chữ trắng nổi bật; khi bật, giao diện và nội dung hiển thị lớn hơn và hiện cần điều khiển joystick vẽ tay ở góc dưới trái để điều khiển nhân vật di chuyển.
+- Tự động căn khung & xoay màn hình:
+  + Khung hình tự cập nhật đúng tỷ lệ khi thay đổi kích thước cửa sổ để không bị co dãn; menu tự co gọn logo trên điện thoại ngang để các nút luôn nằm gọn trong màn hình.
+  + Khi tỷ lệ màn hình dọc hoặc hẹp hơn hình vuông, giao diện trò chơi tự động xoay 90° sang ngang (giữ đúng tọa độ chạm, kéo thả và joystick).
+
+3. CƠ CHẾ ĐIỀU KHIỂN, GHÉP CHỮ & VẬT LÝ
+------------------------------------------------------------------------
+- Chuột phải bị vô hiệu hóa hoàn toàn trên toàn bộ trò chơi (chỉ tương tác bằng chuột trái / chạm).
+- Giới hạn phạm vi tương tác: Không cho phép người chơi chạm, kéo thả hoặc tương tác với các đối tượng (khối chữ, đống cát, cá chiên, viên kẹo, hộp thoại...) nằm ở màn không phải màn hiện tại.
+- Kéo thả: Kéo các khối chữ tự do trong phòng hoặc lối đi đang mở của màn hiện tại.
+- Ghép ngang: Kéo khối lại gần cạnh trái hoặc phải của khối khác để ghép thành từ (kể cả khi kéo tách chữ ra khỏi từ dài hơn để lộ ra từ mới, thay thế chữ hoặc va chạm dừng cạnh nhau, hiệu ứng và thuộc tính riêng của từ luôn kích hoạt đầy đủ).
+- Chèn giữa (+): Đưa khối vào khe giữa hai chữ đang dính nhau (kể cả gần mép tường phải) để chèn vào giữa và đẩy văng các khối xung quanh nếu vướng.
+- Thay thế (⇄): Đặt khối đè lên một chữ khác để thay thế và làm chữ cũ bắn ra, đồng thời kích hoạt lại hiệu ứng của từ mới ghép.
+- Khối dấu thanh (dấu sắc "´"):
+  + Có chiều cao bằng 1/2 khối thường (dạng slab), nét dấu sắc giữ nguyên đúng kiểu dấu của font gốc.
+  + Khi ghép lên trên hoặc dưới nguyên âm hợp lệ ("a", "ơ", "u"), khối dấu dính sát khít vào chữ, không bị hở phần gạch chéo ở cạnh dưới.
+- Vật lý bi-a & Va chạm theo hình dạng thật:
+  + Thả tay khi đang vung chuột nhanh sẽ ném khối bay theo quán tính, có vệt mờ chuyển động, nảy tường và va chạm truyền lực cho các khối khác.
+  + Khi hai khối chữ va chạm nhẹ vào nhau và có thể tạo thành từ hợp lệ, chúng sẽ tự hút vào đúng vị trí để ghép thành từ; nếu bị bắn mạnh (dù chỉ một chút) thì sẽ không nối mà nảy ra như bình thường.
+  + Va chạm giữa các khối ghép tính theo hình dạng thật của từng khối chữ/dấu (bao gồm hình tròn béo khi thành chữ "ú").
+  + Khi một khối bay đủ mạnh va trúng nhân vật ("ta", "tớ", "tau"...), nhân vật có thể bị tách đôi/tách rời (ngoại trừ lúc "c" và "´" bắn ra sau hoạt cảnh "tác" sẽ miễn va chạm tách "ta").
+- Điều khiển nhân vật ("ta", "tớ", "tau"...):
+  + Nhấn và giữ chuột trên sàn màn hiện tại (hoặc dùng joystick khi ở chế độ mobile) để nhân vật di chuyển; khi thả tay ra, nhân vật vẫn có quán tính trượt thêm một đoạn ngắn trước khi dừng lại.
+  + Khi di chuyển, nhân vật có thể va chạm và đẩy, đá các khối chữ khác thay vì bị chặn đứng như tường.
+
+4. CÁC MÀN CHƠI & LỜI THOẠI HƯỚNG DẪN
+------------------------------------------------------------------------
+- Thế giới liên thông theo chiều dọc: Phòng 1 -> Hành lang 1 -> Phòng 2 -> Hành lang 2 -> Phòng 3 -> Hành lang 3 -> Phòng 4.
+- Cơ chế khóa cửa màn cũ: Khi người chơi bước sang màn tiếp theo (hoặc chọn chơi từ màn sau), cửa hành lang nối về màn cũ sẽ tự động đóng sập và khóa chặt (hiện ổ khóa vẽ tay trên cửa), không thể quay ngược lại màn cũ.
+- Đoạn Intro mở đầu (sau khi nhấn chơi / chơi lại màn 1 hoặc chơi lại từ đầu, trước màn loading):
+  + Khi bắt đầu vào intro: fade sang nền đen trước (0.75s) mà không để lộ màn chơi phía sau; mỗi lần chuyển trang fade 0.75s.
+  + Font viết tay đồng bộ với trò chơi, một cấp chữ duy nhất không chữ phụ, căn giữa màn hình; từng ký tự fade chậm hơn tốc độ xuất hiện chữ mới (chữ sau sáng lên trong khi chữ trước vẫn đang sáng dần); không tự động chuyển trang.
+  + Khi nhấn giữ chuột lúc câu chưa hiện xong: tốc độ chạy chữ tăng gấp 2 lần, thả ra sẽ quay về tốc độ bình thường; nhấn tiếp sau khi hết câu để sang trang kế. Góc trên trái có nút mũi tên quay về menu, góc dưới phải có nút "SKIP" kèm icon bỏ qua:
+    1. "Truyện Kiều còn, tiếng ta còn, tiếng ta còn, nước ta còn" - Phạm Quỳnh
+    2. "Tiếng Việt của chúng ta rất giàu, tiếng Việt của chúng ta rất đẹp" - Phạm Văn Đồng.
+    3. "Chữ Quốc ngữ phải trở thành chữ viết của nước nhà. Cần phải nắm vững nó cho điều tốt đẹp và cho sự tiến bộ. Vì thế, chúng ta phải tìm mọi cách để phổ biến chữ viết này." - Trương Vĩnh Ký
+    4. Tiếng Việt và chữ Quốc ngữ không chỉ là lời ăn tiếng nói hằng ngày hay những con chữ trên giấy tờ.
+    5. Khi từng con chữ và dấu thanh trở thành thứ có thể chạm vào, kéo thả và kết hợp lại…
+  + Trang kết chuyển tiếp sang nền trắng, chữ đen (cùng kích thước, bố cục và font chữ):
+    6. Trò chơi này mở ra một trải nghiệm, nơi bạn có thể tự tay di chuyển từng chữ cái, ghép chúng thành từ có nghĩa và khám phá những hiệu ứng sống động từ chính nghĩa của từ ấy như một cách tìm hiểu về vẻ đẹp của tiếng Việt...
+- Màn hình loading (trước khi vào trò chơi):
+  + Góc trên trái có nút mũi tên quay về menu. Nền có 29 khối chữ cái tiếng Việt xuất hiện ngẫu nhiên về vị trí, thứ tự và hướng bay, bật nảy kiểu màn hình DVD và va chạm đổi hướng với nhau. Ở giữa chỉ hiển thị dòng fact (không có thanh tải hay phần trăm): "fact: tiếng việt có khoảng 18 đến 19 nghìn tổ hợp âm tiết, nhưng trong đó chỉ có hơn 6 nghìn (~1/3) là có nghĩa và được sử dụng."
+- Màn 1:
+  + Các khối ban đầu: "t", "a", "q", "u", "a".
+  + Mẹo trên chữ "q": "ghép thành chữ "qua" để qua màn!" (chỉ hiện khi người chơi chưa từng tạo thành "qua" ở Màn 1).
+  + Chú thích tạm thời dưới chữ "q": "đây là chữ q" (bằng font Fuzzy Bubbles; chỉ hiện khi đang ở Màn 1 và chưa ghép xong "qua").
+  + Mẹo lần đầu tạo nhân vật: "nhấn chuột để đi về hướng chuột!"
+  + Mẹo sau 3 giây trên chữ "a" (khi đã ghép "qua" nhưng chưa tạo nhân vật ngôi thứ nhất): "để qua màn, cần di chuyển nhân vật ngôi thứ nhất (ví dụ như "ta", "tôi", "tao", "tớ",...) ra cửa qua màn!"
+  + Cách qua màn: Ghép thành từ "qua" để mở cửa hành lang 1 (cửa chỉ mở khi thực sự ghép thành "qua", không tự mở sớm), rồi điều khiển nhân vật đi xuống Màn 2 (cửa Màn 1 sẽ khóa lại sau khi qua và mở khóa thành tựu "toi biet noi tieng viet").
+- Màn 2:
+  + Các chữ mới: "c", "´" (dấu sắc).
+  + Tấm bảng hướng dẫn dạng giá treo gắn ở phía trên Màn 2:
+    - Nhấn vào tấm bảng (khi thả chuột/tay ra) để mở hộp thoại "cách chơi": "ở mọi màn, cần dùng các từ có nghĩa gần với việc mở cửa qua màn ("mở", "qua", "tiếp",...) để mở cửa qua màn và ít nhất một từ ngôi thứ nhất ("tôi", "tao", "mình", ...) để di chuyển."
+    - Đóng hộp thoại bằng nút X hoặc nhấn và thả chuột/tay ở ngoài khung (tránh bị tự tắt ngay khi dùng cảm ứng).
+  + Mẹo trên chữ "c": "ghép lại thành chữ "tác"" (hiện cho đến khi người chơi ghép được thành chữ "tác").
+  + Hoạt cảnh đặc biệt khi ghép thành "tác":
+    - Tạm thời khóa trình điều khiển và kéo thả của người chơi; xung quanh màn hình tối sầm lại, để lại vùng spotlight tròn chiếu sáng ngay trên từ "tác".
+    - Hộp thoại có 2 nút mũi tên trái/phải (< / >) chuyển từng câu thoại một:
+      1. "*úm ba la xì bùa~ chiệu hồi tác dả~!*"
+      2. "xin chào!"
+      3. "tôi là tác giả."
+      4. "tôi ở đây để có thể nhắn nhủ bạn một chút..."
+      5. "cảm ơn..."
+      6. "cảm ơn bạn vì đã chơi trò chơi!"
+      7. "chúc bạn chơi vui vẻ!"
+    - Sau khi bấm mũi tên đi qua câu cuối: mở lại điều khiển, tắt spotlight, chữ "c" và dấu sắc "´" bắn văng ra ngoài (tránh va làm vỡ "ta"), giữ lại chữ "ta" nguyên vẹn và cửa hành lang 2 tự động mở để đi tiếp sang Màn 3.
+    - Không thể ghép lại từ "ác" sau khi đã hoàn thành "tác" (nếu cố tình kéo/tách tạo thành "ác", chữ sẽ tự đẩy ra). Không cho phép tách hoặc kéo rời nhân vật khi đang đi xuyên giữa hành lang chuyển màn.
+- Màn 3:
+  + Các chữ mới: "ơ", "q", "u", "´" (dấu sắc).
+  + Hệ thống hỏi mẹo trên chữ "q" (kích hoạt sau 30 giây nếu người chơi vẫn chưa tạo được "tớ" và chưa tạo được "qua" ở Màn 3; nếu đã tạo được rồi thì sẽ không hỏi nữa):
+    - Trước tiên, chữ "q" hỏi: "bạn có cần mẹo không?" kèm hai nút [ có ] và [ không ].
+    - Nếu chọn [ có ], chữ "q" mới hiện mẹo: "mẹo: ghép thành từ "tớ", còn chữ a thì ghép vào "qu" để có "qua"!"
+    - Nếu chọn [ không ], hộp hỏi tự ẩn đi.
+  + Cách qua màn: Điều khiển nhân vật sang Màn 3, ghép thành "tớ" từ "t", "ơ", "´", tách lấy chữ "a" ghép vào "qu" thành "qua" để mở cửa hành lang 3 đi xuống Màn 4 (cửa Màn 3 sẽ khóa lại sau khi qua).
+- Màn 4:
+  + Văn bản trên sàn: "hoàn thành màn 3 • sắp có màn 4!"
+
+5. HỆ THỐNG THÀNH TỰU
+------------------------------------------------------------------------
+1. "toi biet noi tieng viet": Mở khóa khi hoàn thành màn 1 bước sang màn 2.
+2. "viên cẹo của ác nhân!": Khi ghép thành "ác", nghe lời gợi ý lấy chữ "t" đặt phía trước để thành "tác" — một viên kẹo sẽ rơi trên sàn; nhấn vào hoặc đi qua để thu thập thành tựu.
+3. "có con cá chiên": Ghép thành "cá" để biến thành dĩa cá chiên giòn; nhấn vào hoặc đi qua để thu thập thành tựu (các chữ cái bật tách nhẹ ra lại sàn để không bị kẹt màn).
+4. "5 giây trước tôi vừa nói là 5 giây trước tôi vừa nói là 5s trước tôi vừa nói là..." (lặp lại vô tận tràn khung hình): Mở khóa khi thực hiện ghép chữ "tua" để tua ngược 5 giây.
+5. "vua tiếng việt" (nằm ở cuối bảng thành tựu): Mở khóa khi người chơi thử hết tất cả 24 từ và easter egg trong trò chơi cùng các thành tựu trước đó.
+
+6. TOÀN BỘ EASTER EGG & HIỆU ỨNG ĐẶC BIỆT
+------------------------------------------------------------------------
+Khi tách các chữ ra, các hiệu ứng sẽ trở về nguyên trạng có chuyển động mượt; khi còn đang ghép thì giữ nguyên hiệu ứng.
+
+[Các từ chung & Màn 1]
+- "ta": Trở thành nhân vật người chơi có thể điều khiển di chuyển và đẩy khối khác.
+- "tau": Có thể điều khiển di chuyển như "ta". Khi ghép thành công sẽ hiện thoại "các từ dùng để chỉ ngôi thứ nhất (ví dụ như "ta", "tôi", "tao", "tớ",...) có thể trở thành người chơi!" (tạm thời), sau đó hiện thoại "mi làm chi rứa?".
+- "qua": Tỏa vầng hào quang tia sáng và mở cửa hành lang sang màn tiếp theo.
+- "au": Nét viền, chữ và gạch chéo chuyển đỏ tạm thời; hiện thoại "đỏ au".
+- "tu": Hiện thoại "đã đi tu là không có gái gú vợ chồng gì hết!".
+- "tua": Làm chậm rồi tua ngược toàn bộ chuyển động của các khối và camera về lại 5 giây trước đó ("5s «"), đồng thời mở khóa thành tựu lặp chữ tràn khung hình.
+
+[Các từ Màn 2]
+- "tác": Kích hoạt spotlight + 7 câu thoại của tác giả có nút mũi tên chuyển thoại, kết thúc thì bắn "c" và "´" ra để lại "ta" và mở cửa hành lang 2.
+- "ác": Xung quanh màn hình tối dần để lại vùng spotlight tròn chiếu sáng ngay trên từ "ác"; hai bên chữ mọc lên 2 chiếc sừng quỷ màu mực đen; hiện hộp thoại chuyển trang bằng mũi tên (< / >) gồm 3 câu:
+  1. "muahahaha!!"
+  2. "giúp ta lấy chữ "t" rồi đặt ở phía trước đi~!"
+  3. "ta thưởng kẹo cho~!"
+  (Nếu làm theo thật để ghép thành "tác", dưới đất sẽ rớt 1 viên kẹo cho người chơi nhặt nhận thành tựu "viên cẹo của ác nhân!".)
+- "ca": Biến mất chữ và hiện thành một chiếc ca uống nước vẽ tay bốc khói nhẹ (tự biến mất sau 3 giây để hiện lại chữ).
+- "cá": Biến mất chữ và hiện thành con cá chiên giòn rụm trên đĩa vẽ tay; có thể thu thập (bấm vào hoặc đi qua) để nhận thành tựu "có con cá chiên" (hoặc tự biến mất sau 3 giây nếu không nhặt).
+- "cát": Phun ra hàng trăm hạt cát thật có trọng lực, rơi xuống sàn và xếp chồng thành đống cát tự nhiên (tự trượt sạt lở theo độ dốc); người chơi có thể di chuột, nhấn kéo hoặc cho nhân vật đi qua để tung cát lên nghịch thoải mái.
+
+[Các từ Màn 3]
+- "tớ" (t + ơ + dấu sắc trên ơ) và các từ chỉ ngôi thứ nhất khác: Hoạt động như nhân vật người chơi di chuyển và đá/đẩy khối khác giống "ta"; khi ghép thành công sẽ hiện thoại "các từ dùng để chỉ ngôi thứ nhất (ví dụ như "ta", "tôi", "tao", "tớ",...) có thể trở thành người chơi!".
+- "á": Hiện thoại "á!!!" đồng thời phóng bắn lung tung, nảy tường và va bật các khối khác rồi tự nổ vỡ tách rời "a" và dấu sắc "´" văng ra hai phía.
+- "ớ": Nghiêng tạm thời sang bên phải (cùng cả khối chữ "ơ" và dấu sắc "´") trong lúc hiện thoại "ớ?", sau đó tự đứng thẳng trở lại.
+- "át": Biến mất chữ và hiện thành một lá bài tú lơ khơ quân Át bích (A♠) (tự biến mất sau 3 giây để hiện lại chữ).
+- "ớt":
+  + Nét chữ/viền chuyển màu chuyển sắc lửa đỏ - cam - vàng.
+  + Hiện thoại tạm thời: "quả gì mà cay cay thế xin thưa rằng quả: ".
+  + Hiệu ứng lửa cháy chân thực nhiều lớp (lõi sáng trắng-vàng, lửa cam-đỏ bập bùng, khói đen bốc lên và tàn lửa bay kèm tiếng lửa lách tách).
+  + Tạo hiệu ứng cháy lan tạm thời đồng bộ như trên chữ: nền trắng giữ nguyên, các đường kẻ ô sàn, vết nứt/gạch chéo vẽ tay trên sàn, nét gạch chéo và viền tường cùng viền/chữ/gạch chéo của các khối lân cận đều chuyển sang sắc cháy đỏ - cam - vàng - than sậm cho đến khi hết cháy thì trở lại bình thường.
+- "quá":
+  + Phóng to bùng nổ tạm thời (có animation), đẩy nhẹ các khối xung quanh ra xa, rồi từ từ thu nhỏ về kích thước gốc (bóng đổ luôn nằm dưới khối).
+- "quát":
+  + Xuất hiện dày đặc, liên tiếp, ngẫu nhiên và đè lên nhau các khung thoại hét kiểu truyện tranh manga (viền gai lõm bo đều quanh chữ, có đuôi nhọn chỉ về chữ "quát", gạch lực xung quanh, animation bật nảy co giãn lúc xuất hiện, trôi nhẹ lên trên và thu nhỏ biến mất mượt mà), chọn từ danh sách:
+    1. "CON GÁI CON ĐỨA BUỘC TÓC CHO GỌN VÀO"
+    2. "LỚN CHỪNG NÀY RỒI MÀ CÒN PHẢI ĐỂ TAO LÀM HỘ"
+    3. "KHÔNG CHỊU HỌC THÌ SAU NÀY CHỈ CÓ BỐC CỨT" (chữ "CỨT" được làm mờ)
+    4. "NHÌN CON NHÀ NGƯỜI TA KÌA, NHÌN LẠI CON NHÀ MÌNH..."
+    5. "LÌ XÌ NHÀ BÀ LAN ĐÂU, ĐƯA GIỮ HỘ XEM NÀO"
+    6. "SUỐT NGÀY TRẦM CẢM VỚI CHẢ SÌ-TRÉT, NGÀY XƯA TAO KHỔ HƠN CHÚNG MÀY NHIỀU"
+    7. "HỌC CHO MÀY CHỨ HỌC CHO TAO À"
+    8. "TẠI CÁI ĐIỆN THOẠI ĐẤY! SAU NÀY CÁI ĐIỆN THOẠI NÓ NUÔI MÀY!"
+- "tá": Hiện thoại "tá = 12".
+- "tơ": Bắn ra mạng nhện lớn lan tỏa khắp toàn bộ các phòng và lối đi.
+- "tú": Tung ra một loạt lá bài tú lơ khơ ngẫu nhiên xung quanh.
+- "ú": Cả khối chữ "u" và dấu sắc "´" hợp thành một khối chung béo tròn phúng phính (gộp thành một thể thống nhất).
+- "úa": Nét viền, chữ và gạch chéo chuyển sang màu vàng đậm héo úa; cả cụm chữ hơi rũ và chùng xuống trong lúc hiện thoại "🥀".
+- "út": Cả cụm chữ thu nhỏ lại tạm thời rồi từ từ trở về bình thường.
+
+7. HỆ THỐNG HIỆU ỨNG ÂM THANH (WEB AUDIO)
+------------------------------------------------------------------------
+- Menu & Giao diện:
+  + Tiếng gõ gỗ nhẹ khi lướt/nhấn chữ ở logo menu.
+  + Âm thanh mở/đóng hộp thoại chọn màn, thành tựu và xác nhận.
+  + Âm thanh chuyển màn khi bấm quay về menu hoặc đặt lại màn.
+- Tương tác & Vật lý:
+  + Tiếng chạm nhẹ khi đưa chuột qua từng khối chữ.
+  + Tiếng nhấc khối lên và tiếng tách chữ khi kéo một chữ ra khỏi từ đang ghép.
+  + Tiếng gợn sàn khi nhấn xuống sàn lái nhân vật.
+  + Tiếng bước chân khi điều khiển "ta" / "tớ" / "tau" di chuyển.
+  + Tiếng thả khối, tiếng gió vút khi ném mạnh, tiếng dội tường, tiếng va chạm bi-a và tiếng tách đôi khi va chạm mạnh làm rời nhân vật.
+  + Tiếng ghép chữ riêng biệt cho ghép chèn giữa (+), thay thế (⇄) và ghép dấu thanh (´).
+  + Tiếng cửa hành lang trượt mở/đóng, tiếng chốt khóa cửa màn cũ và nhạc hiệu khi bước vào phòng mới / hoàn thành màn.
+- Âm thanh Easter Egg & Thành tựu:
+  + Tiếng triệu hồi spotlight huyền bí khi ghép "tác", tiếng chuyển trang mũi tên thoại, tiếng cười quỷ "ác", tiếng sột soạt khi nghịch cát "cát", tiếng nhặt kẹo, tiếng nhặt cá chiên, nhạc hiệu chúc mừng thành tựu mới.
+  + Mở khóa cửa "qua", hào quang "qua", câu hỏi "ớ?", tiếng hét "á!!!", tiếng hét truyện tranh dịu nhẹ của "quát", tiếng chia bài "át"/"tú", tiếng cháy xèo và lách tách liên tục của lửa "ớt", tiếng bật phồng "quá"/"ú"/"ca", tiếng thu nhỏ "út", tiếng héo úa "úa", tiếng bắn tơ "tơ", tiếng tua ngược 5 giây "tua", tiếng tính "tá = 12", tiếng hiện mẹo 30s và các âm thanh thoại đặc trưng.
