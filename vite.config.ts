@@ -4,8 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+// Đổi thành '/' nếu repo là pcyn31.github.io; đổi thành '/<ten-repo>/' nếu là repo dự án.
+const BASE_PATH = '/<ten-repo>/';
+
 export default defineConfig(() => {
   return {
+    base: BASE_PATH,
     plugins: [
       react(),
       tailwindcss(),
