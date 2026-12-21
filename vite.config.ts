@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 // Đổi thành '/' nếu repo là pcyn31.github.io; đổi thành '/<ten-repo>/' nếu là repo dự án.
-const BASE_PATH = '/<ten-repo>/';
+const BASE_PATH = '/choichu/';
 
 export default defineConfig(() => {
   return {
