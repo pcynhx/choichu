@@ -41,14 +41,19 @@ TỔNG HỢP TOÀN BỘ NỘI DUNG TRÒ CHƠI: CHƠI CHỮ (PCYNHX)
 - Trong khi chơi (góc trên bên phải, cạnh nút cài đặt):
   + Bộ đếm số từ đã khám phá dạng "số/24" (giữ nền trắng chữ đen, có hiệu ứng nảy/xoay nhẹ khi cập nhật số mới).
   + Nhấn giữ 3 giây vào bộ đếm để mở bảng "các từ trong màn X", liệt kê toàn bộ từ/easter egg của màn đó và đánh dấu tích bên cạnh các từ đã tìm thấy.
+- Trong khi chơi (góc dưới bên phải):
+  + Thẻ tab kẹp sách vẽ tay (Bookmark tab): Nằm cố định ở góc dưới bên phải màn hình (dưới các thẻ thông báo từ điển nổi), có biểu tượng quyển sách và nhãn "từ điển" vẽ tay. Nhấn vào tab để mở toàn màn hình Quyển từ điển chơi chữ.
+  + Thẻ thông báo từ điển nổi (Dictionary Toasts): Trồi lên từ góc dưới phải khi ghép thành công từ mới lần đầu; nhấn vào để mở hộp thoại phóng to xem chi tiết từ điển.
 - Nút "cài đặt" (biểu tượng bánh răng góc trên phải ở menu và trong khi chơi):
-  + Có hiệu ứng nét vẽ rung frame-by-frame (khung, đường gạch đứt, thanh trượt âm thanh, thanh cuộn dọc vẽ tay và biểu tượng bánh răng). Các tiêu đề mục "thị giác", "thính giác", "thiết bị" hiển thị cỡ lớn, nổi bật.
+  + Có hiệu ứng nét vẽ rung frame-by-frame (khung, đường gạch đứt, thanh trượt âm thanh, thanh cuộn dọc vẽ tay và biểu tượng bánh răng). Các tiêu đề mục "thị giác", "thính giác", "nội dung", "thiết bị" hiển thị cỡ lớn, nổi bật.
   + thị giác:
     - hiệu ứng frame-by-frame (bật/tắt): bật/tắt nét vẽ rung 3 khung hình/giây.
     - hiệu ứng motion blur (bật/tắt): bật/tắt hiệu ứng làm mờ chuyển động (mặc định bật).
     - tốc độ chậm hơn (bật/tắt): làm chậm tốc độ chạy chữ intro, màn loading và chuyển động trong trò chơi.
   + thính giác:
     - âm thanh (thanh trượt 0%–100%): điều chỉnh âm lượng tổng của toàn bộ hiệu ứng âm thanh (có motion blur khi kéo thanh trượt).
+  + nội dung:
+    - chú thích từ điển (bật/tắt): bật/tắt hiển thị thẻ thông báo giải nghĩa từ điển góc dưới phải khi ghép thành công từ mới (mặc định bật).
   + thiết bị:
     - mobile (tự động / bật / tắt): chế độ đang chọn luôn tô nền đen chữ trắng nổi bật; khi bật, giao diện và nội dung hiển thị lớn hơn và hiện cần điều khiển joystick vẽ tay ở góc dưới trái để điều khiển nhân vật di chuyển.
 - Tự động căn khung & xoay màn hình:
@@ -204,3 +209,50 @@ Khi tách các chữ ra, các hiệu ứng sẽ trở về nguyên trạng có c
 - Âm thanh Easter Egg & Thành tựu:
   + Tiếng triệu hồi spotlight huyền bí khi ghép "tác", tiếng chuyển trang mũi tên thoại, tiếng cười quỷ "ác", tiếng sột soạt khi nghịch cát "cát", tiếng nhặt kẹo, tiếng nhặt cá chiên, nhạc hiệu chúc mừng thành tựu mới.
   + Mở khóa cửa "qua", hào quang "qua", câu hỏi "ớ?", tiếng hét "á!!!", tiếng hét truyện tranh dịu nhẹ của "quát", tiếng chia bài "át"/"tú", tiếng cháy xèo và lách tách liên tục của lửa "ớt", tiếng bật phồng "quá"/"ú"/"ca", tiếng thu nhỏ "út", tiếng héo úa "úa", tiếng bắn tơ "tơ", tiếng tua ngược 5 giây "tua", tiếng tính "tá = 12", tiếng hiện mẹo 30s và các âm thanh thoại đặc trưng.
+
+================================================================================
+8. HỆ THỐNG TỪ ĐIỂN CHƠI CHỮ (DICTIONARY BOOK SYSTEM)
+================================================================================
+- Khái niệm & Mục đích:
+  + Cuốn sách cổ bọc da vintage phong cách trang giấy ố vàng (parchment), lưu trữ toàn bộ các từ ngữ tiếng Việt mà người chơi đã khám phá hoặc ghép thành công qua các màn giải đố và các tương tác bí mật (Easter Eggs).
+  + Cho phép tra cứu nghĩa từ, loại từ, giai thoại ngôn ngữ, ngữ cảnh dân gian và các mẹo giải đố thú vị gắn liền với từng từ vựng.
+
+- Vị trí truy cập & Tích hợp:
+  + Truy cập trực tiếp từ Menu chính thông qua nút "Từ điển".
+  + Truy cập nhanh từ bảng Cài đặt (Settings Modal).
+  + Thẻ đánh dấu trang (Bookmark Tab) "Từ điển" gắn cố định ở mép ngoài bên phải, có thể bật/tắt hiển thị trong phần Cài đặt.
+
+- Cấu trúc các trang sách:
+  1. Bìa sách (Cover):
+     - Thiết kế bìa da cổ điển tông nâu sẫm (#2c1810 / #3e2216), viền hoa văn góc dập kim loại cổ, gáy sách dập chỉ nổi khối.
+     - Tựa sách lớn "TỪ ĐIỂN CHƠI CHỮ" kèm tiêu đề phụ "Từ vựng & Giai thoại dân gian".
+     - Biểu tượng cuốn sách mở và huy hiệu tiến độ hiển thị số từ đã mở khóa trên tổng số từ (X/Tổng số).
+  2. Trang 0 (Tờ lót mở đầu - Lời ngỏ):
+     - Nằm ngay giữa bìa sách và trang Mục lục.
+     - Chứa lời tựa văn chương mộc mạc về vẻ đẹp của tiếng Việt và hành trình ghép chữ.
+     - Hướng dẫn nhanh quy ước tra cứu mục lục và cách lật giở từng trang.
+  3. Trang Mục Lục (Table of Contents):
+     - Liệt kê toàn bộ các từ đã mở khóa theo thứ tự bảng chữ cái A-Z.
+     - Đánh số thứ tự (STT: 1., 2., 3...) cho từng từ.
+     - Nhấp trực tiếp vào bất kỳ mục từ nào để tự động lật ngay đến đúng trang chứa từ đó.
+  4. Các trang nội dung từ vựng:
+     - Dòng chữ chảy liền mạch (continuous word flow), không giới hạn cố định số từ trên mỗi trang; văn bản tự tính toán tràn trang và tiếp nối sang trang sau mượt mà.
+     - Mỗi mục từ được đánh số thứ tự (STT: 1., 2., 3...), tên từ in hoa đậm, kèm nhãn loại từ và định nghĩa/giai thoại hóm hỉnh.
+     - Khoảng cách dòng chữ và các đoạn văn được tối ưu sát nhau, trang nhã, không có đường kẻ gạch chân phân cách thô cứng.
+     - Số trang hiển thị tuyệt đối tại góc dưới mép ngoài (góc dưới trái đối với trang bên trái, góc dưới phải đối với trang bên phải).
+
+- Cơ chế mô phỏng lật trang 3D (3D Page Flip Mechanics):
+  + Tận dụng CSS 3D Transforms (`perspective: 1800px`, `transform-origin` bám sát trục gáy sách, `rotateY`, `box-shadow` tạo độ cong và vệt bóng đổ tự nhiên).
+  + Quy trình lật 2 giai đoạn (lifting & landing) hướng về phía trước người đọc:
+    * Lật tới: Tờ lật từ mép phải dựng đứng lên gáy (-90°), sau đó mặt trang mới hạ xuống phẳng (90° -> 0°).
+    * Lật lui: Tờ lật từ mép trái dựng đứng lên gáy (90°), sau đó mặt trang mới hạ xuống phẳng (-90° -> 0°).
+    * Cả hai mặt đều kết xuất chữ xuôi chiều, triệt tiêu hoàn toàn lỗi ngược/lật gương chữ do xoay 180 độ.
+  + Sau khi hoàn tất chuyển động lật, tờ giấy hiệu ứng tan biến mờ dần (fade out) êm dịu hòa vào trang nền bên dưới.
+  + Hỗ trợ bấm vào mép sách trái/phải, phím mũi tên chevron điều hướng hai bên, hoặc bấm trực tiếp mục từ trên Mục lục.
+
+- Hiệu ứng Motion Blur chuyển cảnh giữa Từ điển và Màn chơi:
+  + Khi mở hoặc đóng quyển từ điển (trượt ngang trục X giữa màn chơi và từ điển), hệ thống kích hoạt bộ lọc mờ chuyển động quang học SVG (`#app-dict-slide-blur` sử dụng `feGaussianBlur`).
+  + Độ mờ dọc theo phương chuyển động (`stdDeviation="{blurX} 0"`, cực đại ~8.5px) tự động biến thiên theo đồ thị vận tốc lò xo (spring velocity envelope).
+  + Tự động đồng bộ và tôn trọng cài đặt hệ thống: không kích hoạt khi người dùng bật chế độ giảm chuyển động (Reduced Motion) hoặc tắt tùy chọn Motion Blur trong phần Cài đặt.
+
+

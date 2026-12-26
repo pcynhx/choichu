@@ -291,16 +291,78 @@ export interface WordDictionaryEntry {
 }
 
 export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
+  á: {
+    word: 'á',
+    title: 'á',
+    meanings: ['(tht) tiếng thốt lên khi giật mình, sợ hãi hoặc đau đớn bất ngờ.'],
+    note: 'chú thích: hét to quá dễ vỡ luôn cả chữ đấy.',
+  },
+  ác: {
+    word: 'ác',
+    title: 'ác',
+    meanings: ['(tt) độc ác, hung ác, có tâm địa xấu xa, thích làm hại người khác.'],
+    note: 'chú thích: "ác" ở đây là "ác nhân", thực ra chẳng ác...',
+  },
+  át: {
+    word: 'át',
+    title: 'át (quân bài)',
+    meanings: ['(dt) quân bài đặc biệt, thường có giá trị cao nhất trong bộ bài tú lơ khơ (ký hiệu A).'],
+  },
   au: {
     word: 'au',
     title: 'au (đỏ AU)',
     meanings: ['(tt) màu đỏ tươi.'],
+  },
+  ca: {
+    word: 'ca',
+    title: 'ca (CA hát)',
+    meanings: ['(đt) hát, biểu diễn giọng hát.'],
+  },
+  cá: {
+    word: 'cá',
+    title: 'cá',
+    meanings: ['(dt) động vật có xương sống ở dưới nước, thở bằng mang, bơi bằng vây.'],
+    note: 'chú thích: đem chiên giòn lên là có ngay một dĩa cá thơm phức.',
+  },
+  cát: {
+    word: 'cát',
+    title: 'cát',
+    meanings: ['(dt) những hạt đá, khoáng vật rất nhỏ và rời rạc, thường thấy ở bãi biển hay sa mạc.'],
+    note: 'chú thích: kéo chuột hoặc cho nhân vật đi ngang qua để nghịch cát.',
+  },
+  ớ: {
+    word: 'ớ',
+    title: 'ớ',
+    meanings: ['(tht) tiếng thốt lên tỏ ý ngạc nhiên, bất ngờ hoặc thắc mắc trước điều gì đó.'],
+  },
+  ớt: {
+    word: 'ớt',
+    title: 'ớt',
+    meanings: ['(dt) quả có vị cay nồng, khi chín thường chuyển màu đỏ rực.'],
+    note: 'chú thích: quả gì mà cay cay thế xin thưa rằng quả ớt: ăn vào thì nó làm sao? không sao! ăn vào thì sẽ... thè ra lửa =)))).',
   },
   qua: {
     word: 'qua',
     title: 'qua',
     meanings: ['(đgt) đi từ bên này sang bên kia.'],
     note: 'chú thích: nghĩa là "qua màn". cũng là một ứng cử viên sáng giá cho mở đầu.',
+  },
+  quá: {
+    word: 'quá',
+    title: 'quá',
+    meanings: ['(pht) biểu thị mức độ vượt hẳn mức bình thường.'],
+    note: "chú thích: từ quá to lên, không phải vì quá nghĩa là to, không phải ý chỉ 'to quá', mà sự to ở đây ý chỉ mức độ lớn vượt mức bình thường",
+  },
+  quát: {
+    word: 'quát',
+    title: 'quát',
+    meanings: ['(đgt) nói rất lớn tiếng, gay gắt để trách mắng hoặc ra lệnh.'],
+    note: 'chú thích: asian mom...',
+  },
+  quơ: {
+    word: 'quơ',
+    title: 'quơ',
+    meanings: ['(đgt) vung tay, đưa tay gạt hoặc khua khoắng qua lại xung quanh.'],
   },
   ta: {
     word: 'ta',
@@ -312,11 +374,32 @@ export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
     ],
     note: "chú thích: nó là từ ngôi thứ nhất vừa ngắn vừa không dấu. thật là một 'ứng cử viên sáng giá' cho giai đoạn đầu!",
   },
+  tá: {
+    word: 'tá',
+    title: 'tá',
+    meanings: ['(dt) đơn vị đếm gồm mười hai cái cùng loại (1 tá = 12).'],
+  },
+  tác: {
+    word: 'tác',
+    title: 'tác (TÁC GIẢ)',
+    meanings: ['(dt) tiếng gọi tắt của "tác giả" — người làm ra, sáng tạo ra tác phẩm.'],
+  },
   tau: {
     word: 'tau',
     title: 'tau',
     meanings: ['(đt) (PNMT) tao.'],
     note: 'chú thích: thì cũng là từ ngôi thứ nhất mà ha. câu nói "mi làm chi rứa?" là cách nói PNMT của "mày làm gì thế?" (tôi tự dịch).',
+  },
+  tơ: {
+    word: 'tơ',
+    title: 'tơ (TƠ nhện)',
+    meanings: ['(dt) sợi mảnh do nhện, tằm... tiết ra để giăng lưới hoặc làm kén.'],
+  },
+  tớ: {
+    word: 'tớ',
+    title: 'tớ',
+    meanings: ['(đt sí) tiếng tự xưng ở ngôi thứ nhất giữa bạn bè ngang hàng; mình, tôi.'],
+    note: 'chú thích: cũng là từ chỉ ngôi thứ nhất nên có thể điều khiển di chuyển được như "ta".',
   },
   tu: {
     word: 'tu',
@@ -326,11 +409,37 @@ export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
     ],
     note: 'chú thích: hình như là đi tu là không được kết hôn.',
   },
+  tú: {
+    word: 'tú',
+    title: 'tú (tú lơ khơ)',
+    meanings: ['(dt) tiếng gọi tắt của "tú lơ khơ" — bộ bài tây gồm 52 lá dùng để chơi.'],
+  },
   tua: {
     word: 'tua',
     title: 'tua',
     meanings: [
       '(đgt) cuộn/kéo băng từ hoặc tiến trình video nhanh về phía trước hoặc lùi về phía sau (tua video).',
     ],
+  },
+  túa: {
+    word: 'túa',
+    title: 'túa',
+    meanings: ['(đgt) tràn ra, đổ ra hoặc phun ra rất nhiều và nhanh cùng một lúc.'],
+  },
+  ú: {
+    word: 'ú',
+    title: 'ú',
+    meanings: ['(tt) (PNMN) béo tròn, mập mạp, đầy đặn.'],
+  },
+  úa: {
+    word: 'úa',
+    title: 'úa',
+    meanings: ['(tt) (lá cây, hoa) đã héo, ngả sang màu vàng xỉn, không còn tươi nữa.'],
+  },
+  út: {
+    word: 'út',
+    title: 'út',
+    meanings: ['(tt) nhỏ nhất, bé nhất hoặc cuối cùng trong cùng một nhóm (như em út, ngón út).'],
+    note: 'chú thích: vậy nên, sự bé, ngược lại với to của từ "quá" không phải như nóng với lạnh, hay tốt với xấu. sự bé ở đây là bé thật.',
   },
 };

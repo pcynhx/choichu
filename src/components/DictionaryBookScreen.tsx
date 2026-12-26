@@ -50,6 +50,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
     fromSpread: number;
     toSpread: number;
     dir: 1 | -1;
+    stage: 'lifting' | 'landing' | 'fading';
   } | null>(null);
 
   const swipeStartXRef = useRef<number | null>(null);
@@ -67,7 +68,9 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
         return {
           word,
           title: entry.title,
-          meanings: entry.meanings.map((m) => m.replace(/^\*\s*/, '')),
+          meanings: Array.isArray(entry.meanings)
+            ? entry.meanings.map((m) => m.replace(/^\*\s*/, ''))
+            : [],
           note: entry.note,
           hasCustomEntry: true,
         };
@@ -80,6 +83,15 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       };
     });
   }, [sortedWords]);
+
+  // Map each word to its 1-based numerical index according to alphabetical order
+  const wordIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    allEntries.forEach((entry, idx) => {
+      map.set(entry.word, idx + 1);
+    });
+    return map;
+  }, [allEntries]);
 
   // Build continuous stream of text items so pages fill up completely
   // and continue smoothly onto the next page even mid-entry
@@ -122,12 +134,12 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
         type: 'title',
         text: entry.title,
         word: entry.word,
-        cost: 34,
+        cost: 22,
       });
 
       entry.meanings.forEach((m) => {
         const len = m.length;
-        const estCost = len > 90 ? 54 : len > 45 ? 36 : 22;
+        const estCost = len > 90 ? 40 : len > 45 ? 26 : 15;
         streamItems.push({
           type: 'meaning',
           text: m,
@@ -138,7 +150,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
 
       if (entry.note) {
         const len = entry.note.length;
-        const estCost = len > 90 ? 52 : len > 45 ? 36 : 22;
+        const estCost = len > 90 ? 38 : len > 45 ? 24 : 14;
         streamItems.push({
           type: 'note',
           text: entry.note,
@@ -150,7 +162,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
           type: 'note',
           text: 'chưa có mục chú thích chi tiết cho từ này.',
           word: entry.word,
-          cost: 20,
+          cost: 14,
         });
       }
 
@@ -158,11 +170,11 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
         type: 'divider',
         text: '',
         word: entry.word,
-        cost: 14,
+        cost: 6,
       });
     });
 
-    const PAGE_HEIGHT_BUDGET = 275;
+    const PAGE_HEIGHT_BUDGET = 285;
     let currentPageItems: StreamItem[] = [];
     let currentUsedHeight = 0;
     let wordPageNum = currentTocPageNum;
@@ -219,10 +231,11 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
   }, [allPages]);
 
   // Total spreads:
-  // Spread 0: Closed Cover
-  // Spread 1: Page 0 (left) + Page 1 (right)
-  // Spread 2: Page 2 (left) + Page 3 (right)
-  const totalSpreads = 1 + Math.ceil(allPages.length / 2);
+  // Spread 0: Closed Front Cover
+  // Spread 1..N: Open Two-Page Spreads
+  // Spread backCoverSpread: Closed Blank Back Cover
+  const backCoverSpread = 1 + Math.ceil(allPages.length / 2);
+  const totalSpreads = backCoverSpread + 1;
 
   useEffect(() => {
     if (spreadIndex >= totalSpreads) {
@@ -237,8 +250,13 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
     const dir = clamped > spreadIndex ? 1 : -1;
     soundFX.playModalToggle(clamped > spreadIndex);
 
-    // If opening or closing cover, transition directly
-    if (spreadIndex === 0 || clamped === 0) {
+    // If opening or closing front/back cover, transition directly
+    if (
+      spreadIndex === 0 ||
+      clamped === 0 ||
+      spreadIndex === backCoverSpread ||
+      clamped === backCoverSpread
+    ) {
       setSpreadIndex(clamped);
       return;
     }
@@ -248,6 +266,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       fromSpread: spreadIndex,
       toSpread: clamped,
       dir,
+      stage: 'lifting',
     });
   };
 
@@ -359,7 +378,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       return (
         <div className="relative w-full h-full p-4 sm:p-5 text-[#261810] flex flex-col justify-between items-start text-left bg-[#fffef8] overflow-hidden">
           <div className="w-full flex-1 min-h-0">
-            <div className="border-b-2 border-[#261810]/25 pb-1 mb-2 flex items-baseline justify-between">
+            <div className="pb-1 mb-2 flex items-baseline justify-between">
               <h2 className="text-[16px] sm:text-[18px] font-bold">mục lục</h2>
               <span className="text-[10.5px] font-num text-[#594030]">
                 {allEntries.length} từ
@@ -369,19 +388,27 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
             {entries.length === 0 ? (
               <div className="text-[11.5px] text-[#594030] italic py-2">(chưa có từ nào)</div>
             ) : (
-              <ul className="space-y-1">
+              <ul className="space-y-0.5">
                 {entries.map((p) => {
                   const targetPage = wordStartPages.get(p.word) ?? 2;
+                  const idxNum = wordIndexMap.get(p.word);
                   return (
                     <li key={p.word} className="w-full">
                       <button
                         type="button"
                         onClick={() => jumpToWord(p.word)}
-                        className="w-full flex items-baseline justify-between gap-2 text-left text-[11.5px] sm:text-[13px] py-0.5 px-1 -mx-1 rounded hover:bg-[#261810]/8 cursor-pointer"
+                        className="w-full flex items-baseline justify-between gap-2 text-left text-[11px] sm:text-[12px] py-0 px-1 -mx-1 rounded hover:bg-[#261810]/8 cursor-pointer leading-tight"
                       >
-                        <span className="font-bold truncate">{p.word}</span>
-                        <span className="flex-1 border-b border-dotted border-[#261810]/25 min-w-[8px]" />
-                        <span className="font-num text-[11px] text-[#594030] shrink-0">
+                        <span className="font-bold truncate flex items-baseline gap-1">
+                          {idxNum !== undefined && (
+                            <span className="font-num text-[10.5px] text-[#594030]/80 shrink-0">
+                              {idxNum}.
+                            </span>
+                          )}
+                          <span className="truncate">{p.word}</span>
+                        </span>
+                        <span className="flex-1 min-w-[8px]" />
+                        <span className="font-num text-[10.5px] text-[#594030] shrink-0">
                           tr. {targetPage}
                         </span>
                       </button>
@@ -404,37 +431,43 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       );
     }
 
-    // Continuous text content items
+    // Continuous text content items with tighter line spacing
     const items = page.items || [];
     return (
       <div className="relative w-full h-full p-4 sm:p-5 text-[#261810] flex flex-col justify-between items-start text-left bg-[#fffef8] overflow-hidden">
-        <div className="w-full flex-1 min-h-0 flex flex-col justify-start items-start space-y-1.5 overflow-hidden">
+        <div className="w-full flex-1 min-h-0 flex flex-col justify-start items-start space-y-0.5 overflow-hidden">
           {items.map((it, idx) => {
             if (it.type === 'title') {
+              const idxNum = wordIndexMap.get(it.word);
               return (
-                <div key={idx} className="w-full border-b border-[#261810]/20 pb-0.5 mt-1 first:mt-0">
-                  <div className="text-[14px] sm:text-[16px] font-bold leading-snug text-[#261810] text-left">
-                    {it.text}
+                <div key={idx} className="w-full pt-1 first:pt-0">
+                  <div className="text-[13.5px] sm:text-[15px] font-bold leading-tight text-[#261810] text-left flex items-baseline gap-1.5">
+                    {idxNum !== undefined && (
+                      <span className="font-num text-[12px] sm:text-[13px] text-[#594030]/85 select-none shrink-0">
+                        {idxNum}.
+                      </span>
+                    )}
+                    <span>{it.text}</span>
                   </div>
                 </div>
               );
             }
             if (it.type === 'meaning') {
               return (
-                <div key={idx} className="w-full text-[11px] sm:text-[12.5px] leading-relaxed text-[#312016] text-left">
+                <div key={idx} className="w-full text-[11px] sm:text-[12px] leading-snug text-[#312016] text-left">
                   {it.text}
                 </div>
               );
             }
             if (it.type === 'note') {
               return (
-                <div key={idx} className="w-full pt-0.5 border-t border-dashed border-[#261810]/15 text-[10px] sm:text-[11px] leading-relaxed text-[#594030] text-left">
+                <div key={idx} className="w-full text-[10px] sm:text-[10.5px] leading-snug text-[#594030] text-left">
                   {it.text}
                 </div>
               );
             }
             if (it.type === 'divider') {
-              return <div key={idx} className="w-full my-0.5" />;
+              return <div key={idx} className="w-full h-1" />;
             }
             return null;
           })}
@@ -462,15 +495,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
     >
 
 
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-45"
-        style={{
-          backgroundImage:
-            'linear-gradient(to right, rgba(38, 24, 16, 0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(38, 24, 16, 0.08) 1px, transparent 1px)',
-          backgroundSize: '40px 40px',
-        }}
-      />
+
 
       <div className="absolute top-4 left-4 z-30">
         <SketchButton
@@ -565,7 +590,6 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                       <br />
                       chơi chữ
                     </h1>
-                    <div className="w-16 h-[2px] bg-[#261810]/40 rounded-full" />
                     <div className="text-[12px] text-[#594030]">
                       đã mở khóa{' '}
                       <span className="font-num font-bold text-[#261810]">
@@ -577,6 +601,40 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
 
                   <div className="pl-4 text-[11px] text-[#594030]/75 italic">
                     (nhấn để mở sách)
+                  </div>
+                </div>
+              </motion.div>
+            ) : spreadIndex === backCoverSpread ? (
+              /* Closed Blank Back Cover (Single page width: 280px x 360px, spine mirrored on right) */
+              <motion.div
+                key="book-back-cover"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                onClick={() => goToSpread(backCoverSpread - 1)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    goToSpread(backCoverSpread - 1);
+                  }
+                }}
+                aria-label="mở lại trang cuối từ điển"
+                className="relative cursor-pointer w-[280px] h-[360px]"
+              >
+                <div className="pointer-events-none absolute top-[6px] bottom-[6px] -left-[7px] w-[10px] rounded-l bg-[#f3ecd8]" />
+                <div className="pointer-events-none absolute top-[10px] bottom-[10px] -left-[11px] w-[6px] rounded-l bg-[#fffef8]" />
+
+                <div className="w-full h-full bg-[#fffef8] border-2 border-[#261810] rounded-md shadow-[6px_6px_0_rgba(38,24,16,0.2)] relative overflow-hidden">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 right-0 w-[22px] border-l-2 border-[#261810] bg-[#261810]/8 flex flex-col justify-around py-8 items-center"
+                  >
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="w-2.5 h-[2px] bg-[#261810]/55 rounded-full" />
+                    ))}
                   </div>
                 </div>
               </motion.div>
@@ -605,19 +663,17 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                         'linear-gradient(to right, rgba(38,24,16,0), rgba(38,24,16,0.18) 50%, rgba(38,24,16,0))',
                     }}
                   />
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-[0.5px] w-[1px] bg-[#261810]/40 z-20"
-                  />
 
                   {/* Base Left Page */}
                   <div className="relative h-full overflow-hidden bg-[#fffef8]">
                     {renderPageContent(
-                      turningState && turningState.dir === 1
-                        ? getSpreadPages(turningState.fromSpread).left
-                        : turningState && turningState.dir === -1
+                      turningState
+                        ? turningState.stage === 'fading'
                           ? getSpreadPages(turningState.toSpread).left
-                          : currentSpreadPages.left,
+                          : turningState.dir === 1
+                            ? getSpreadPages(turningState.fromSpread).left
+                            : getSpreadPages(turningState.toSpread).left
+                        : currentSpreadPages.left,
                       'left'
                     )}
                   </div>
@@ -625,53 +681,45 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                   {/* Base Right Page */}
                   <div className="relative h-full overflow-hidden bg-[#fffef8]">
                     {renderPageContent(
-                      turningState && turningState.dir === 1
-                        ? getSpreadPages(turningState.toSpread).right
-                        : turningState && turningState.dir === -1
-                          ? getSpreadPages(turningState.fromSpread).right
-                          : currentSpreadPages.right,
+                      turningState
+                        ? turningState.stage === 'fading'
+                          ? getSpreadPages(turningState.toSpread).right
+                          : turningState.dir === 1
+                            ? getSpreadPages(turningState.toSpread).right
+                            : getSpreadPages(turningState.fromSpread).right
+                        : currentSpreadPages.right,
                       'right'
                     )}
                   </div>
                 </div>
 
-                {/* Realistic 3D Flipping Paper Sheet attached to the central spine */}
+                {/* Realistic 3D Flipping Paper Sheet without inverted text */}
                 {turningState && (
                   <div
                     className="absolute inset-0 z-30 pointer-events-none"
                     style={{ perspective: '1800px' }}
                   >
                     {turningState.dir === 1 ? (
-                      /* Forward Flip: Turning Right page towards the Left (0deg -> -180deg) */
-                      <motion.div
-                        key={`flip-forward-${turningState.fromSpread}-${turningState.toSpread}`}
-                        initial={{ rotateY: 0 }}
-                        animate={{ rotateY: -180 }}
-                        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                        onAnimationComplete={() => {
-                          setSpreadIndex(turningState.toSpread);
-                          setTurningState(null);
-                        }}
-                        style={{
-                          position: 'absolute',
-                          top: 0,
-                          bottom: 0,
-                          left: '50%',
-                          width: '50%',
-                          transformOrigin: 'left center',
-                          transformStyle: 'preserve-3d',
-                          willChange: 'transform',
-                          zIndex: 35,
-                        }}
-                      >
-                        {/* Front face (Right page of fromSpread turning away) */}
-                        <div
+                      /* Forward Flip: Right page lifts to spine (-90deg), then Left page lands down to flat (90deg -> 0deg), then fades */
+                      turningState.stage === 'lifting' ? (
+                        <motion.div
+                          key={`forward-lift-${turningState.fromSpread}-${turningState.toSpread}`}
+                          initial={{ rotateY: 0 }}
+                          animate={{ rotateY: -90 }}
+                          transition={{ duration: 0.18, ease: 'easeIn' }}
+                          onAnimationComplete={() => {
+                            setTurningState((prev) => (prev ? { ...prev, stage: 'landing' } : null));
+                          }}
                           style={{
-                            backfaceVisibility: 'hidden',
-                            WebkitBackfaceVisibility: 'hidden',
-                            transform: 'translateZ(0.5px)',
                             position: 'absolute',
-                            inset: 0,
+                            top: 0,
+                            bottom: 0,
+                            left: '50%',
+                            width: '50%',
+                            transformOrigin: 'left center',
+                            transformStyle: 'preserve-3d',
+                            willChange: 'transform',
+                            zIndex: 35,
                           }}
                           className="bg-[#fffef8] border-r-2 border-y-2 border-[#261810] overflow-hidden"
                         >
@@ -679,24 +727,46 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                             getSpreadPages(turningState.fromSpread).right,
                             'right'
                           )}
-                          {/* Paper shading during turn */}
                           <motion.div
                             aria-hidden="true"
                             initial={{ opacity: 0 }}
-                            animate={{ opacity: [0, 0.22, 0] }}
-                            transition={{ duration: 0.4, ease: 'easeInOut' }}
+                            animate={{ opacity: 0.25 }}
+                            transition={{ duration: 0.18, ease: 'easeIn' }}
                             className="absolute inset-0 bg-gradient-to-r from-black/35 via-black/15 to-transparent pointer-events-none"
                           />
-                        </div>
-
-                        {/* Back face (Left page of toSpread landing on left side) */}
-                        <div
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key={`forward-land-${turningState.fromSpread}-${turningState.toSpread}`}
+                          initial={{ rotateY: 90, opacity: 1 }}
+                          animate={
+                            turningState.stage === 'landing'
+                              ? { rotateY: 0, opacity: 1 }
+                              : { rotateY: 0, opacity: 0 }
+                          }
+                          transition={
+                            turningState.stage === 'landing'
+                              ? { duration: 0.2, ease: 'easeOut' }
+                              : { duration: 0.15, ease: 'easeOut' }
+                          }
+                          onAnimationComplete={() => {
+                            if (turningState.stage === 'landing') {
+                              setSpreadIndex(turningState.toSpread);
+                              setTurningState((prev) => (prev ? { ...prev, stage: 'fading' } : null));
+                            } else {
+                              setTurningState(null);
+                            }
+                          }}
                           style={{
-                            backfaceVisibility: 'hidden',
-                            WebkitBackfaceVisibility: 'hidden',
-                            transform: 'rotateY(180deg) translateZ(0.5px)',
                             position: 'absolute',
-                            inset: 0,
+                            top: 0,
+                            bottom: 0,
+                            left: 0,
+                            width: '50%',
+                            transformOrigin: 'right center',
+                            transformStyle: 'preserve-3d',
+                            willChange: 'transform, opacity',
+                            zIndex: 35,
                           }}
                           className="bg-[#fffef8] border-l-2 border-y-2 border-[#261810] overflow-hidden"
                         >
@@ -704,47 +774,36 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                             getSpreadPages(turningState.toSpread).left,
                             'left'
                           )}
-                          {/* Paper shading as it lands */}
                           <motion.div
                             aria-hidden="true"
-                            initial={{ opacity: 0.22 }}
+                            initial={{ opacity: 0.25 }}
                             animate={{ opacity: 0 }}
-                            transition={{ duration: 0.2, ease: 'easeOut', delay: 0.2 }}
+                            transition={{ duration: 0.2, ease: 'easeOut' }}
                             className="absolute inset-0 bg-gradient-to-l from-black/35 via-black/15 to-transparent pointer-events-none"
                           />
-                        </div>
-                      </motion.div>
+                        </motion.div>
+                      )
                     ) : (
-                      /* Backward Flip: Turning Left page towards the Right (0deg -> 180deg) */
-                      <motion.div
-                        key={`flip-backward-${turningState.fromSpread}-${turningState.toSpread}`}
-                        initial={{ rotateY: 0 }}
-                        animate={{ rotateY: 180 }}
-                        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                        onAnimationComplete={() => {
-                          setSpreadIndex(turningState.toSpread);
-                          setTurningState(null);
-                        }}
-                        style={{
-                          position: 'absolute',
-                          top: 0,
-                          bottom: 0,
-                          left: 0,
-                          width: '50%',
-                          transformOrigin: 'right center',
-                          transformStyle: 'preserve-3d',
-                          willChange: 'transform',
-                          zIndex: 35,
-                        }}
-                      >
-                        {/* Front face (Left page of fromSpread turning away) */}
-                        <div
+                      /* Backward Flip: Left page lifts to spine (90deg), then Right page lands down to flat (-90deg -> 0deg), then fades */
+                      turningState.stage === 'lifting' ? (
+                        <motion.div
+                          key={`backward-lift-${turningState.fromSpread}-${turningState.toSpread}`}
+                          initial={{ rotateY: 0 }}
+                          animate={{ rotateY: 90 }}
+                          transition={{ duration: 0.18, ease: 'easeIn' }}
+                          onAnimationComplete={() => {
+                            setTurningState((prev) => (prev ? { ...prev, stage: 'landing' } : null));
+                          }}
                           style={{
-                            backfaceVisibility: 'hidden',
-                            WebkitBackfaceVisibility: 'hidden',
-                            transform: 'translateZ(0.5px)',
                             position: 'absolute',
-                            inset: 0,
+                            top: 0,
+                            bottom: 0,
+                            left: 0,
+                            width: '50%',
+                            transformOrigin: 'right center',
+                            transformStyle: 'preserve-3d',
+                            willChange: 'transform',
+                            zIndex: 35,
                           }}
                           className="bg-[#fffef8] border-l-2 border-y-2 border-[#261810] overflow-hidden"
                         >
@@ -755,20 +814,43 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                           <motion.div
                             aria-hidden="true"
                             initial={{ opacity: 0 }}
-                            animate={{ opacity: [0, 0.22, 0] }}
-                            transition={{ duration: 0.4, ease: 'easeInOut' }}
+                            animate={{ opacity: 0.25 }}
+                            transition={{ duration: 0.18, ease: 'easeIn' }}
                             className="absolute inset-0 bg-gradient-to-l from-black/35 via-black/15 to-transparent pointer-events-none"
                           />
-                        </div>
-
-                        {/* Back face (Right page of toSpread landing on right side) */}
-                        <div
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key={`backward-land-${turningState.fromSpread}-${turningState.toSpread}`}
+                          initial={{ rotateY: -90, opacity: 1 }}
+                          animate={
+                            turningState.stage === 'landing'
+                              ? { rotateY: 0, opacity: 1 }
+                              : { rotateY: 0, opacity: 0 }
+                          }
+                          transition={
+                            turningState.stage === 'landing'
+                              ? { duration: 0.2, ease: 'easeOut' }
+                              : { duration: 0.15, ease: 'easeOut' }
+                          }
+                          onAnimationComplete={() => {
+                            if (turningState.stage === 'landing') {
+                              setSpreadIndex(turningState.toSpread);
+                              setTurningState((prev) => (prev ? { ...prev, stage: 'fading' } : null));
+                            } else {
+                              setTurningState(null);
+                            }
+                          }}
                           style={{
-                            backfaceVisibility: 'hidden',
-                            WebkitBackfaceVisibility: 'hidden',
-                            transform: 'rotateY(180deg) translateZ(0.5px)',
                             position: 'absolute',
-                            inset: 0,
+                            top: 0,
+                            bottom: 0,
+                            left: '50%',
+                            width: '50%',
+                            transformOrigin: 'left center',
+                            transformStyle: 'preserve-3d',
+                            willChange: 'transform, opacity',
+                            zIndex: 35,
                           }}
                           className="bg-[#fffef8] border-r-2 border-y-2 border-[#261810] overflow-hidden"
                         >
@@ -778,13 +860,13 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                           )}
                           <motion.div
                             aria-hidden="true"
-                            initial={{ opacity: 0.22 }}
+                            initial={{ opacity: 0.25 }}
                             animate={{ opacity: 0 }}
-                            transition={{ duration: 0.2, ease: 'easeOut', delay: 0.2 }}
+                            transition={{ duration: 0.2, ease: 'easeOut' }}
                             className="absolute inset-0 bg-gradient-to-r from-black/35 via-black/15 to-transparent pointer-events-none"
                           />
-                        </div>
-                      </motion.div>
+                        </motion.div>
+                      )
                     )}
                   </div>
                 )}
@@ -810,16 +892,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
         </SketchButton>
       </div>
 
-      <div className="relative z-10 mt-3 text-[11px] sm:text-[12.5px] text-[#594030] font-bold">
-        {spreadIndex === 0 ? (
-          <span>bìa sách</span>
-        ) : (
-          <span>
-            trang <span className="font-num">{spreadIndex}</span> /{' '}
-            <span className="font-num">{totalSpreads - 1}</span>
-          </span>
-        )}
-      </div>
+
     </div>
   );
 };

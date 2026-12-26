@@ -400,6 +400,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           label="chú thích từ điển"
                         />
                       </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-base">độ trễ chuột</span>
+                        <ToggleButton
+                          checked={settings.cursorLag}
+                          onToggle={() => update('cursorLag', !settings.cursorLag)}
+                          seed={731}
+                          label="độ trễ chuột"
+                        />
+                      </div>
                       <div className="pt-1 flex flex-col gap-2">
                         <span className="text-base">màu giấy</span>
                         <div className="grid grid-cols-2 gap-3">

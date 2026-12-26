@@ -38,9 +38,14 @@ import {
   WordDictionaryEntry,
 } from '../types/game';
 import {
+  addWaterVolumeAt,
   beginSpeechBubbleFrame,
+  createWaterPool,
+  displaceWaterAt,
+  drainWaterPool,
   draw25DTile,
   draw25DTileShadow,
+  drawWaterDrainPipes,
   drawAcDevilHorns,
   drawAtAceOfSpades,
   drawCaSingingNotes,
@@ -48,6 +53,7 @@ import {
   drawCatSandGrains,
   drawQuoShadowSwipe,
   drawTuaSacWaterDrops,
+  drawTuaSacWaterPools,
   drawFatUSacGroup,
   drawFatUSacGroupShadow,
   drawFloorCandy,
@@ -71,10 +77,15 @@ import {
   drawWordOutline,
   FireParticle,
   getRoom2GuideSignboardRect,
+  getWaterDepthAt,
+  getWaterPoolMaxDepth,
   HintChoiceRect,
   QuatShoutBubble,
   SandGrain,
+  splashWaterAt,
+  stepWaterPool,
   TuCardSpec,
+  WaterPoolState,
 } from '../utils/sketchDraw';
 import { drawWithDirectionalBlur, isMotionBlurEnabled } from '../utils/motionBlur';
 import { hydrateTiles } from '../utils/storage';
@@ -322,6 +333,87 @@ function getParticleRoomBounds(
   };
 }
 
+function createAllWaterPools(cfg: typeof WORLD_CONFIG): Record<DragZone, WaterPoolState> {
+  const pools = {} as Record<DragZone, WaterPoolState>;
+  for (const z of SAND_ZONE_LIST) {
+    const pb = getParticleRoomBounds(z, cfg);
+    const maxDepth = Math.min(140, (pb.floorY - pb.minY) * 0.36);
+    pools[z] = createWaterPool(pb.minX, pb.maxX, pb.floorY, maxDepth);
+  }
+  return pools;
+}
+
+const MAX_AIRBORNE_WATER_DROPS = 320;
+const WATER_DROP_VOLUME = 5.4;
+
+function hasAnyPoolWater(pools: Record<DragZone, WaterPoolState>): boolean {
+  for (let i = 0; i < SAND_ZONE_LIST.length; i++) {
+    if (getWaterPoolMaxDepth(pools[SAND_ZONE_LIST[i]]) >= 0.25) return true;
+  }
+  return false;
+}
+
+function getGroupWaterInfo(
+  groupTiles: LetterTile[],
+  pools: Record<DragZone, WaterPoolState>,
+  cfg: typeof WORLD_CONFIG,
+  minDepth = 6
+): {
+  zone: DragZone;
+  pool: WaterPoolState;
+  avgWaterH: number;
+  surfaceY: number;
+  groupBottomY: number;
+  centerX: number;
+  centerY: number;
+  seed: number;
+} | null {
+  if (groupTiles.length === 0) return null;
+  const baseTiles = groupTiles.filter((t) => !isToneChar(t.char));
+  const refTiles = baseTiles.length > 0 ? baseTiles : groupTiles;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let maxBotY = -Infinity;
+  let minTopY = Infinity;
+  let refTile = refTiles[0];
+  let seedSum = 0;
+  for (let i = 0; i < refTiles.length; i++) {
+    const t = refTiles[i];
+    if (t.x < minX) minX = t.x;
+    if (t.x + cfg.tileSize > maxX) maxX = t.x + cfg.tileSize;
+    const bot = t.y + getTileTotalHeight(t.char, cfg);
+    if (bot > maxBotY) {
+      maxBotY = bot;
+      refTile = t;
+    }
+    if (t.y < minTopY) minTopY = t.y;
+    seedSum += t.seed;
+  }
+
+  const zone = getTileDragZone(refTile.y, cfg, refTile.char);
+  const pool = pools[zone];
+  if (!pool) return null;
+
+  const spanW = maxX - minX;
+  const d0 = getWaterDepthAt(pool, minX + spanW * 0.18);
+  const d1 = getWaterDepthAt(pool, minX + spanW * 0.5);
+  const d2 = getWaterDepthAt(pool, minX + spanW * 0.82);
+  const avgWaterH = (d0 + d1 + d2) / 3;
+  if (avgWaterH < minDepth) return null;
+
+  return {
+    zone,
+    pool,
+    avgWaterH,
+    surfaceY: pool.floorY - avgWaterH,
+    groupBottomY: maxBotY,
+    centerX: (minX + maxX) * 0.5,
+    centerY: (minTopY + maxBotY) * 0.5,
+    seed: seedSum,
+  };
+}
+
 function safeSetPointerCapture(el: HTMLCanvasElement, pointerId: number) {
   try {
     el.setPointerCapture(pointerId);
@@ -358,6 +450,8 @@ interface GameCanvasProps {
   onResetRoomAchievements: (room: 1 | 2 | 3 | 4) => void;
   onDiscoverWords: (words: string[]) => void;
   onRoomChange?: (room: 1 | 2 | 3 | 4) => void;
+  onMarkDictionaryWordShown?: (word: string) => void;
+  onOpenAchievements?: () => void;
   saveTriggerRef: React.MutableRefObject<(() => void) | null>;
   replayTriggerRef: React.MutableRefObject<(() => 1 | 2 | 3 | 4) | null>;
   slowerSpeed?: boolean;
@@ -377,6 +471,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onResetRoomAchievements,
   onDiscoverWords,
   onRoomChange,
+  onMarkDictionaryWordShown,
+  onOpenAchievements,
   saveTriggerRef,
   replayTriggerRef,
   slowerSpeed = false,
@@ -414,6 +510,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onDiscoverWordsRef.current = onDiscoverWords;
   const onRoomChangeRef = useRef(onRoomChange);
   onRoomChangeRef.current = onRoomChange;
+  const onMarkDictionaryWordShownRef = useRef(onMarkDictionaryWordShown);
+  onMarkDictionaryWordShownRef.current = onMarkDictionaryWordShown;
+  const onOpenAchievementsRef = useRef(onOpenAchievements);
+  onOpenAchievementsRef.current = onOpenAchievements;
   const savedProgressRef = useRef(savedProgress);
   savedProgressRef.current = savedProgress;
   const isActiveRef = useRef(isActive);
@@ -507,10 +607,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ...savedProgressRef.current,
       shownDictionaryWords: nextShown,
     };
-    onSaveProgressRef.current({
-      ...savedProgressRef.current,
-      shownDictionaryWords: nextShown,
-    } as any);
+    onMarkDictionaryWordShownRef.current?.(word);
 
     const id = nextDictIdRef.current++;
     setDictToasts((prev) => {
@@ -593,13 +690,35 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             TUA_ACHIEVEMENT_ID,
           ].every((id) => nextAchievements.includes(id));
           if (allWordsDone && prereqDone && !nextAchievements.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
-            triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
+            window.setTimeout(() => {
+              triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
+            }, 900);
           }
         }
       }
     },
     []
   );
+
+  // Also re-check "vua tiếng việt" whenever the player enters the game or progress updates
+  // (fixes cases where 26/26 words and all 4 prerequisite achievements were already saved).
+  useEffect(() => {
+    if (!isActive) return;
+    const achList = savedProgress.achievements ?? [];
+    if (achList.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) return;
+    const discoveredSet = new Set(savedProgress.discoveredWords ?? []);
+    const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => discoveredSet.has(w));
+    if (!allWordsDone) return;
+    const prereqDone = [
+      'toi biet noi tieng viet',
+      'viên cẹo của ác nhân!',
+      'có con cá chiên',
+      TUA_ACHIEVEMENT_ID,
+    ].every((id) => achList.includes(id));
+    if (prereqDone) {
+      triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
+    }
+  }, [isActive, savedProgress.discoveredWords, savedProgress.achievements, triggerAchievement]);
 
   const stateRef = useRef<{
     tiles: LetterTile[];
@@ -768,9 +887,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       accum: number;
     } | null;
     tuaSacDrops: SandGrain[];
-    waterWriteIdx: number;
+    waterPools: Record<DragZone, WaterPoolState>;
+    waterFloatingIds: Set<string>;
+    waterSubmergedIds: Set<string>;
+    waterHoldTimers: Map<string, number>;
+    waterFloatAngles: Map<string, number>;
+    waterFloatAngVels: Map<string, number>;
+    waterBuoyVels: Map<string, number>;
     waterActive: boolean;
-    waterSorted: boolean;
     lastWaterSoundAt: number;
     quoSwipe: {
       elapsed: number;
@@ -952,9 +1076,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     sandDragging: false,
     tuaSacEmitter: null,
     tuaSacDrops: [],
-    waterWriteIdx: 0,
+    waterPools: createAllWaterPools(WORLD_CONFIG),
+    waterFloatingIds: new Set(),
+    waterSubmergedIds: new Set(),
+    waterHoldTimers: new Map(),
+    waterFloatAngles: new Map(),
+    waterFloatAngVels: new Map(),
+    waterBuoyVels: new Map(),
     waterActive: false,
-    waterSorted: true,
     lastWaterSoundAt: 0,
     quoSwipe: null,
     elapsedGameTime: 0,
@@ -1009,7 +1138,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     groups: ReturnType<typeof computeWordGroups>,
     room: 1 | 2 | 3 | 4 = 1,
     completedTac = false,
-    seenAc = false
+    seenAc = false,
+    preserveSandAndWater = false
   ) => {
     const r1Qua = groups.some((g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room1');
     const r3Qua = groups.some((g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room3');
@@ -1114,17 +1244,31 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.caSacFishHovered = false;
 
     s.catEmitter = null;
-    s.catGrains = [];
-    s.catWriteIdx = 0;
-    s.sandActive = false;
-    s.sandSorted = true;
     s.lastSandPointer = null;
     s.sandDragging = false;
     s.tuaSacEmitter = null;
-    s.tuaSacDrops = [];
-    s.waterWriteIdx = 0;
-    s.waterActive = false;
-    s.waterSorted = true;
+    if (!preserveSandAndWater) {
+      s.catGrains = [];
+      s.catWriteIdx = 0;
+      s.sandActive = false;
+      s.sandSorted = true;
+      s.tuaSacDrops = [];
+      for (const z of SAND_ZONE_LIST) {
+        const p = s.waterPools[z];
+        p.heights.fill(0);
+        p.velocities.fill(0);
+        p.blockedEdge.fill(0);
+        p.drainBlocked = false;
+        p.active = false;
+      }
+      s.waterActive = false;
+    }
+    s.waterFloatingIds.clear();
+    s.waterSubmergedIds.clear();
+    s.waterHoldTimers.clear();
+    s.waterFloatAngles.clear();
+    s.waterFloatAngVels.clear();
+    s.waterBuoyVels.clear();
     s.quoSwipe = null;
 
     s.hadRoom1Qua = r1Qua;
@@ -1233,7 +1377,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       } else {
         s.taHintAnim = 0;
       }
-      resetEasterEggEffects(s, groups, room, room >= 3, false);
+      resetEasterEggEffects(s, groups, room, room >= 3, false, true);
 
       s.elapsedGameTime = 0;
       s.historyTimer = 0;
@@ -2069,7 +2213,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               y: topY,
               floorY: pb.floorY,
               zone: tuaZone,
-              timer: 0.65,
+              timer: 0.72,
               accum: 0,
             };
             soundFX.playWaterSplash(1);
@@ -2479,7 +2623,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.caSacFishHovered = false;
       }
 
-      if (s.catGrains.length === 0 && s.tuaSacDrops.length === 0) {
+      if (s.catGrains.length === 0 && s.tuaSacDrops.length === 0 && !hasAnyPoolWater(s.waterPools)) {
         s.sandDragging = false;
       }
 
@@ -2488,8 +2632,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Erupt & simulate real gravity-driven sand grains with pile stacking & avalanche repose
+      // (no ring-buffer overwrite so previously created sand grains never vanish)
       if (!isRewindingMotion && s.catEmitter) {
-        const MAX_SAND_GRAINS = 2400;
         s.catEmitter.timer -= dt;
         s.catEmitter.accum += dt * 560;
         while (s.catEmitter.accum >= 1) {
@@ -2508,12 +2652,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             tone: toneRoll < 0.32 ? 0 : toneRoll < 0.68 ? 1 : 2,
             zone: s.catEmitter.zone,
           };
-          if (s.catGrains.length < MAX_SAND_GRAINS) {
-            s.catGrains.push(grain);
-          } else {
-            s.catGrains[s.catWriteIdx % MAX_SAND_GRAINS] = grain;
-            s.catWriteIdx++;
-          }
+          s.catGrains.push(grain);
         }
         s.sandActive = true;
         s.sandSorted = false;
@@ -2578,6 +2717,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
 
         const vxDrag = Math.exp(-0.85 * dt);
+        const tileColliders: { x1: number; y1: number; x2: number; y2: number; zone: DragZone; vx: number; vy: number }[] = [];
+        for (let ti = 0; ti < s.tiles.length; ti++) {
+          const t = s.tiles[ti];
+          if (isToneChar(t.char)) continue;
+          const th = getTileTotalHeight(t.char, cfg);
+          const tz = getTileDragZone(Math.min(t.y + th - 2, t.y + th * 0.5), cfg, t.char);
+          const isHeld = s.drag?.tileId === t.id;
+          tileColliders.push({
+            x1: t.x,
+            y1: t.y,
+            x2: t.x + cfg.tileSize,
+            y2: t.y + th,
+            zone: tz,
+            vx: isHeld ? s.dragVelX : (t.flyVx ?? 0),
+            vy: isHeld ? s.dragVelY : (t.flyVy ?? 0),
+          });
+        }
+
         for (let i = 0; i < s.catGrains.length; i++) {
           const g = s.catGrains[i];
           const zIdx = SAND_ZONE_INDEX[g.zone];
@@ -2614,6 +2771,33 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           if (g.y < minGy) {
             g.y = minGy;
             g.vy = Math.abs(g.vy) * 0.25;
+          }
+
+          // Collide airborne/rolling sand grains against letter tiles so grains bounce/slide off instead of passing through
+          for (let ci = 0; ci < tileColliders.length; ci++) {
+            const tc = tileColliders[ci];
+            if (tc.zone !== g.zone) continue;
+            if (g.x >= tc.x1 && g.x <= tc.x2 && g.y >= tc.y1 && g.y <= tc.y2) {
+              const penL = g.x - tc.x1;
+              const penR = tc.x2 - g.x;
+              const penT = g.y - tc.y1;
+              const penB = tc.y2 - g.y;
+              const minPen = Math.min(penL, penR, penT, penB);
+              if (minPen === penT) {
+                g.y = tc.y1 - 0.5;
+                g.vy = -Math.max(18, Math.abs(g.vy) * 0.22);
+                g.vx += (g.x < (tc.x1 + tc.x2) * 0.5 ? -1 : 1) * (28 + Math.random() * 24) + tc.vx * 0.15;
+              } else if (minPen === penL) {
+                g.x = tc.x1 - 0.5;
+                g.vx = -Math.max(25, Math.abs(g.vx) * 0.45) + tc.vx * 0.25;
+              } else if (minPen === penR) {
+                g.x = tc.x2 + 0.5;
+                g.vx = Math.max(25, Math.abs(g.vx) * 0.45) + tc.vx * 0.25;
+              } else {
+                g.y = tc.y2 + 0.5;
+                g.vy = Math.max(20, Math.abs(g.vy) * 0.25) + tc.vy * 0.2;
+              }
+            }
           }
 
           const col = Math.round(g.x / BIN_W);
@@ -2658,194 +2842,150 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.sandSorted = true;
       }
 
-      // Erupt & simulate real gravity-driven water with splash rebounds & hydrostatic leveling
+      // Emit capped ballistic airborne water droplets from "túa" that merge seamlessly into calm 1D heightfield pools
       if (!isRewindingMotion && s.tuaSacEmitter) {
-        const MAX_WATER_DROPS = 2200;
         s.tuaSacEmitter.timer -= dt;
-        s.tuaSacEmitter.accum += dt * 660;
+        s.tuaSacEmitter.accum += dt * 420;
         while (s.tuaSacEmitter.accum >= 1) {
           s.tuaSacEmitter.accum -= 1;
-          const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 2.25;
-          const speed = 240 + Math.random() * 380;
-          const toneRoll = Math.random();
+          const isJet = Math.random() < 0.62;
+          const spread = isJet ? 1.1 : 2.25;
+          const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * spread;
+          const speed = isJet ? 290 + Math.random() * 310 : 175 + Math.random() * 260;
           const drop: SandGrain = {
-            x: s.tuaSacEmitter.x + (Math.random() - 0.5) * 32,
+            x: s.tuaSacEmitter.x + (Math.random() - 0.5) * (isJet ? 22 : 42),
             y: s.tuaSacEmitter.y + (Math.random() - 0.5) * 10,
             vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed - 75,
+            vy: Math.sin(angle) * speed - (isJet ? 85 : 35),
             floorY: s.tuaSacEmitter.floorY,
-            size: 1.8 + Math.random() * 2.1,
+            size: 1.8 + Math.random() * 1.9,
             settled: false,
-            tone: toneRoll < 0.34 ? 0 : toneRoll < 0.72 ? 1 : 2,
+            tone: 0,
             zone: s.tuaSacEmitter.zone,
           };
-          if (s.tuaSacDrops.length < MAX_WATER_DROPS) {
+          if (s.tuaSacDrops.length < MAX_AIRBORNE_WATER_DROPS) {
             s.tuaSacDrops.push(drop);
           } else {
-            s.tuaSacDrops[s.waterWriteIdx % MAX_WATER_DROPS] = drop;
-            s.waterWriteIdx++;
+            // Directly add volume to the pool if airborne droplet cap is reached
+            addWaterVolumeAt(s.waterPools[drop.zone], drop.x, WATER_DROP_VOLUME);
           }
         }
         s.waterActive = true;
-        s.waterSorted = false;
         if (s.tuaSacEmitter.timer <= 0) {
           s.tuaSacEmitter = null;
         }
       }
 
-      if (!isRewindingMotion && s.tuaSacDrops.length > 0 && (s.tuaSacEmitter !== null || s.waterActive)) {
-        const BIN_W = 10;
-        const DROP_STACK_H = 1.65;
-        const COL_OFFSET = 4096;
-        const ZONE_SHIFT = 14;
-        const COL_MASK = (1 << ZONE_SHIFT) - 1;
-        sandBinCounts.clear();
-        sandBinTopGrain.clear();
-
+      if (!isRewindingMotion && (s.tuaSacDrops.length > 0 || s.waterActive || hasAnyPoolWater(s.waterPools))) {
         const zoneBoundsCache = SAND_ZONE_LIST.map((z) => getParticleRoomBounds(z, cfg));
+        const wAirDrag = Math.exp(-0.28 * dt);
 
-        for (let i = 0; i < s.tuaSacDrops.length; i++) {
+        // Update airborne droplets; absorb immediately into pool on contact with surface (swap-pop removal)
+        for (let i = s.tuaSacDrops.length - 1; i >= 0; i--) {
           const d = s.tuaSacDrops[i];
-          if (!d.settled) continue;
           const zIdx = SAND_ZONE_INDEX[d.zone];
-          const col = Math.round(d.x / BIN_W);
-          const key = (zIdx << ZONE_SHIFT) | (col + COL_OFFSET);
-          sandBinCounts.set(key, (sandBinCounts.get(key) ?? 0) + 1);
-          const prevTop = sandBinTopGrain.get(key);
-          if (!prevTop || d.y < prevTop.y) {
-            sandBinTopGrain.set(key, d);
-          }
-        }
-
-        // Hydrostatic leveling: water cannot hold a slope and continuously flows downhill toward lower bins
-        let waterFlowCount = 0;
-        let anyWaterUnsettled = s.tuaSacEmitter !== null;
-        for (const [key, cnt] of sandBinCounts) {
-          if (waterFlowCount > 320) break;
-          const zIdx = key >> ZONE_SHIFT;
-          const col = (key & COL_MASK) - COL_OFFSET;
-          const baseKey = zIdx << ZONE_SHIFT;
           const zb = zoneBoundsCache[zIdx];
-          const minCol = Math.ceil((zb.minX + 2) / BIN_W);
-          const maxCol = Math.floor((zb.maxX - 2) / BIN_W);
+          const pool = s.waterPools[d.zone];
 
-          const left1 = sandBinCounts.get(baseKey | (col - 1 + COL_OFFSET)) ?? 0;
-          const right1 = sandBinCounts.get(baseKey | (col + 1 + COL_OFFSET)) ?? 0;
-          const left2 = sandBinCounts.get(baseKey | (col - 2 + COL_OFFSET)) ?? left1;
-          const right2 = sandBinCounts.get(baseKey | (col + 2 + COL_OFFSET)) ?? right1;
-
-          const minLeft = col - 2 >= minCol ? Math.min(left1, left2) : col > minCol ? left1 : cnt;
-          const minRight = col + 2 <= maxCol ? Math.min(right1, right2) : col < maxCol ? right1 : cnt;
-          const diffL = cnt - minLeft;
-          const diffR = cnt - minRight;
-
-          let slideDir = 0;
-          let diff = 0;
-          if (diffL >= 1 && (diffL > diffR || (diffL === diffR && Math.random() < 0.5)) && col > minCol) {
-            slideDir = -1;
-            diff = diffL;
-          } else if (diffR >= 1 && col < maxCol) {
-            slideDir = 1;
-            diff = diffR;
-          }
-
-          if (slideDir !== 0) {
-            const topD = sandBinTopGrain.get(key);
-            if (topD) {
-              topD.settled = false;
-              topD.vx = slideDir * (145 + Math.min(200, diff * 28) + Math.random() * 55);
-              topD.vy = -18 - Math.min(45, diff * 6);
-              sandBinCounts.set(key, cnt - 1);
-              waterFlowCount++;
-              anyWaterUnsettled = true;
-            }
-          }
-        }
-
-        const wAirDrag = Math.exp(-0.22 * dt);
-        for (let i = 0; i < s.tuaSacDrops.length; i++) {
-          const d = s.tuaSacDrops[i];
-          const zIdx = SAND_ZONE_INDEX[d.zone];
-          const baseKey = zIdx << ZONE_SHIFT;
-
-          if (d.settled) {
-            const col = Math.round(d.x / BIN_W);
-            const cnt = sandBinCounts.get(baseKey | (col + COL_OFFSET)) ?? 1;
-            const targetY = d.floorY - Math.max(0, cnt - 1) * DROP_STACK_H;
-            if (d.y < targetY - 2) {
-              d.settled = false;
-              anyWaterUnsettled = true;
-            }
-            continue;
-          }
-
-          anyWaterUnsettled = true;
-          // Strong real gravity
           d.vy += 1180 * dt;
           d.vx *= wAirDrag;
           d.x += d.vx * dt;
           d.y += d.vy * dt;
 
-          const zb = zoneBoundsCache[zIdx];
           const minDx = zb.minX + 1;
           const maxDx = zb.maxX - 1;
           const minDy = zb.minY + 2;
           if (d.x < minDx) {
             d.x = minDx;
-            d.vx = Math.abs(d.vx) * 0.34;
-            if (Math.abs(d.vx) > 65) d.vy -= 28;
+            d.vx = Math.abs(d.vx) * 0.3;
           } else if (d.x > maxDx) {
             d.x = maxDx;
-            d.vx = -Math.abs(d.vx) * 0.34;
-            if (Math.abs(d.vx) > 65) d.vy -= 28;
+            d.vx = -Math.abs(d.vx) * 0.3;
           }
           if (d.y < minDy) {
             d.y = minDy;
-            d.vy = Math.abs(d.vy) * 0.25;
+            d.vy = Math.abs(d.vy) * 0.22;
           }
 
-          const col = Math.round(d.x / BIN_W);
-          const key = baseKey | (col + COL_OFFSET);
-          const cnt = sandBinCounts.get(key) ?? 0;
-          const surfaceY = d.floorY - cnt * DROP_STACK_H;
+          const surfaceY = pool.floorY - getWaterDepthAt(pool, d.x);
           if (d.y >= surfaceY) {
-            const leftCnt = sandBinCounts.get(baseKey | (col - 1 + COL_OFFSET)) ?? 0;
-            const rightCnt = sandBinCounts.get(baseKey | (col + 1 + COL_OFFSET)) ?? 0;
-            const minCol = Math.ceil((minDx + 1) / BIN_W);
-            const maxCol = Math.floor((maxDx - 1) / BIN_W);
-
-            if (d.vy > 140) {
-              // Realistic water splash rebound & sideways spray on impact
-              const impact = d.vy;
-              d.y = surfaceY - 0.5;
-              d.vy = -impact * (0.28 + Math.random() * 0.16);
-              d.vx = d.vx * 0.6 + (Math.random() - 0.5) * Math.min(280, impact * 0.65);
-            } else if (col > minCol && cnt > leftCnt && (col >= maxCol || leftCnt <= rightCnt)) {
-              d.y = surfaceY - 0.3;
-              d.vx = -125 - Math.min(180, (cnt - leftCnt) * 26) - Math.random() * 45;
-              d.vy = -Math.min(35, Math.abs(d.vy) * 0.16);
-            } else if (col < maxCol && cnt > rightCnt) {
-              d.y = surfaceY - 0.3;
-              d.vx = 125 + Math.min(180, (cnt - rightCnt) * 26) + Math.random() * 45;
-              d.vy = -Math.min(35, Math.abs(d.vy) * 0.16);
-            } else if (Math.abs(d.vx) > 55) {
-              // Gliding liquid spread across flat pool surface with subtle drag
-              d.y = surfaceY;
-              d.vy = 0;
-              d.vx *= Math.exp(-3.4 * dt);
+            if (d.tone === 0) {
+              addWaterVolumeAt(pool, d.x, WATER_DROP_VOLUME);
             } else {
-              d.y = surfaceY;
-              d.vx = 0;
-              d.vy = 0;
-              d.settled = true;
-              sandBinCounts.set(key, cnt + 1);
+              const bIdx = Math.max(0, Math.min(pool.heights.length - 1, Math.floor((d.x - pool.minX) / pool.binW)));
+              pool.velocities[bIdx] = Math.max(-160, pool.velocities[bIdx] - 18);
+              pool.active = true;
+            }
+            const lastIdx = s.tuaSacDrops.length - 1;
+            if (i < lastIdx) {
+              s.tuaSacDrops[i] = s.tuaSacDrops[lastIdx];
+            }
+            s.tuaSacDrops.pop();
+          }
+        }
+
+        // Rebuild tile dam barriers (blockedEdge & drainBlocked) so letters physically block water & plug the drain slit
+        for (let z = 0; z < SAND_ZONE_LIST.length; z++) {
+          const pool = s.waterPools[SAND_ZONE_LIST[z]];
+          pool.blockedEdge.fill(0);
+          pool.drainBlocked = false;
+        }
+        for (let ti = 0; ti < s.tiles.length; ti++) {
+          const t = s.tiles[ti];
+          if (isToneChar(t.char)) continue;
+          const tTopY = t.y;
+          const th = getTileTotalHeight(t.char, cfg);
+          const tBotY = t.y + th;
+          const tz = getTileDragZone(Math.min(tBotY - 2, t.y + th * 0.5), cfg, t.char);
+          const pool = s.waterPools[tz];
+          if (!pool || pool.heights.length < 2) continue;
+          const tCx = t.x + cfg.tileSize * 0.5;
+          const tRightX = t.x + cfg.tileSize;
+          const isHeld = s.drag?.tileId === t.id;
+          const atDrainCorner =
+            pool.maxX - pool.minX >= 300 &&
+            tRightX >= pool.maxX - 24 &&
+            tBotY >= pool.floorY - 22 &&
+            tTopY <= pool.floorY;
+
+          if (atDrainCorner) {
+            pool.drainBlocked = true;
+          }
+
+          const localD = getWaterDepthAt(pool, tCx);
+          const isStandingOnFloor = tBotY >= pool.floorY - 14;
+          const blocksFlow =
+            isHeld
+              ? tBotY >= pool.floorY - Math.max(14, localD + 6) && tTopY <= pool.floorY
+              : atDrainCorner ||
+                (isStandingOnFloor &&
+                  localD < cfg.tileSize * 0.72);
+
+          if (blocksFlow) {
+            const minEdge = Math.max(0, Math.floor((t.x + 2 - pool.minX) / pool.binW));
+            const maxEdge = Math.min(
+              pool.blockedEdge.length - 1,
+              Math.floor((tRightX - 2 - pool.minX) / pool.binW)
+            );
+            for (let ei = minEdge; ei <= maxEdge; ei++) {
+              pool.blockedEdge[ei] = 1;
             }
           }
         }
 
-        s.waterActive = anyWaterUnsettled;
-        s.tuaSacDrops.sort((a, b) => a.y - b.y);
-        s.waterSorted = true;
+        // Drain room pools gently out the bottom-right channel (if not plugged), then run wave & leveling solver
+        let anyPoolActive = s.tuaSacEmitter !== null || s.tuaSacDrops.length > 0;
+        for (let z = 0; z < SAND_ZONE_LIST.length; z++) {
+          const pool = s.waterPools[SAND_ZONE_LIST[z]];
+          if (drainWaterPool(pool, dt)) {
+            anyPoolActive = true;
+          }
+          if (stepWaterPool(pool, dt)) {
+            anyPoolActive = true;
+          }
+        }
+
+        s.waterActive = anyPoolActive;
       }
 
       // Advance "quơ" sudden clockwise black silhouette sweep & give room sand/water a light wind gust
@@ -2868,19 +3008,33 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             s.sandActive = true;
             s.sandSorted = false;
           }
-          let nudgedWater = false;
-          for (let i = 0; i < s.tuaSacDrops.length; i++) {
-            const d = s.tuaSacDrops[i];
-            if (d.y > s.cameraY && d.y < s.cameraY + VIEW_H && Math.random() < 0.14) {
-              d.settled = false;
-              d.vx += gustForce * 1.35;
-              d.vy -= 85 * dt;
-              nudgedWater = true;
+          for (let z = 0; z < SAND_ZONE_LIST.length; z++) {
+            const zone = SAND_ZONE_LIST[z];
+            const pool = s.waterPools[zone];
+            if (pool.floorY > s.cameraY && pool.floorY - pool.maxDepth < s.cameraY + VIEW_H) {
+              const midX = (pool.minX + pool.maxX) * 0.5;
+              const span = (pool.maxX - pool.minX) * 0.45;
+              if (displaceWaterAt(pool, midX + (Math.random() - 0.5) * span, 72, 260)) {
+                s.waterActive = true;
+                if (s.tuaSacDrops.length < MAX_AIRBORNE_WATER_DROPS && Math.random() < 0.35) {
+                  const sx = pool.minX + 20 + Math.random() * (pool.maxX - pool.minX - 40);
+                  const sh = getWaterDepthAt(pool, sx);
+                  if (sh >= 3) {
+                    s.tuaSacDrops.push({
+                      x: sx,
+                      y: pool.floorY - sh - 2,
+                      vx: 140 + Math.random() * 140,
+                      vy: -(85 + Math.random() * 95),
+                      floorY: pool.floorY,
+                      size: 1.7 + Math.random() * 1.4,
+                      settled: false,
+                      tone: 1,
+                      zone,
+                    });
+                  }
+                }
+              }
             }
-          }
-          if (nudgedWater) {
-            s.waterActive = true;
-            s.waterSorted = false;
           }
         }
         if (s.quoSwipe.elapsed >= s.quoSwipe.duration) {
@@ -3911,34 +4065,42 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 s.sandSorted = false;
               }
             }
-            if (s.tuaSacDrops.length > 0) {
-              let splashedAny = false;
-              for (const d of s.tuaSacDrops) {
-                for (const pt of playerTiles) {
-                  if (!playerIds.has(pt.id)) continue;
-                  const pCx = pt.x + cfg.tileSize / 2;
-                  const pFootY = pt.y + cfg.tileSize + cfg.tileDepth - 8;
-                  const dx = d.x - pCx;
-                  const dy = d.y - pFootY;
-                  const dist = Math.hypot(dx, dy);
-                  if (dist < 38) {
-                    const inv = dist > 1 ? 1 / dist : 1;
-                    d.settled = false;
-                    d.vx += s.velX * 0.7 + dx * inv * (85 + Math.random() * 75);
-                    d.vy -= 120 + Math.random() * 135;
-                    splashedAny = true;
-                    break;
+            let splashedAny = false;
+            for (const pt of playerTiles) {
+              if (!playerIds.has(pt.id)) continue;
+              const pCx = pt.x + cfg.tileSize / 2;
+              const pFootY = pt.y + cfg.tileSize + cfg.tileDepth - 8;
+              const pZone = getTileDragZone(pt.y, cfg, pt.char);
+              const pool = s.waterPools[pZone];
+              const depth = getWaterDepthAt(pool, pCx);
+              if (depth >= 3 && pFootY >= pool.floorY - depth - 8) {
+                if (displaceWaterAt(pool, pCx, 36, s.velX || 90)) {
+                  splashedAny = true;
+                  if (s.tuaSacDrops.length < MAX_AIRBORNE_WATER_DROPS) {
+                    const count = Math.min(3, MAX_AIRBORNE_WATER_DROPS - s.tuaSacDrops.length);
+                    for (let k = 0; k < count; k++) {
+                      s.tuaSacDrops.push({
+                        x: pCx + (Math.random() - 0.5) * 26,
+                        y: pool.floorY - depth - 1,
+                        vx: s.velX * 0.45 + (Math.random() - 0.5) * 140,
+                        vy: -(95 + Math.random() * 115),
+                        floorY: pool.floorY,
+                        size: 1.6 + Math.random() * 1.3,
+                        settled: false,
+                        tone: 1,
+                        zone: pZone,
+                      });
+                    }
                   }
                 }
               }
-              if (splashedAny) {
-                s.waterActive = true;
-                s.waterSorted = false;
-                const now = performance.now();
-                if (now - s.lastWaterSoundAt > 180) {
-                  s.lastWaterSoundAt = now;
-                  soundFX.playWaterSplash(0.45);
-                }
+            }
+            if (splashedAny) {
+              s.waterActive = true;
+              const now = performance.now();
+              if (now - s.lastWaterSoundAt > 180) {
+                s.lastWaterSoundAt = now;
+                soundFX.playWaterSplash(0.45);
               }
             }
           } else {
@@ -3954,12 +4116,102 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         void minHallX;
         void maxHallX;
 
-        const friction = Math.exp(-2.4 * dt);
+        const dryFriction = Math.exp(-2.4 * dt);
+        const waterFriction = Math.exp(-8.8 * dt);
+        const hasWaterAny = hasAnyPoolWater(s.waterPools);
         let anyMoving = Boolean(s.aSacPanic);
         for (const t of s.tiles) {
-          if (playerIds.has(t.id) || t.id === s.drag?.tileId || panicIds?.has(t.id)) continue;
-          const vx = (t.flyVx ?? 0) * friction;
-          const vy = (t.flyVy ?? 0) * friction;
+          if (playerIds.has(t.id) || t.id === s.drag?.tileId || panicIds?.has(t.id)) {
+            s.waterSubmergedIds.delete(t.id);
+            continue;
+          }
+          const th = getTileTotalHeight(t.char, cfg);
+          const tileBotY = t.y + th;
+          const tileCx = t.x + cfg.tileSize * 0.5;
+          const moveSpeed = Math.hypot(t.flyVx ?? 0, t.flyVy ?? 0);
+
+          // Push sand grains outward when any moving/flying tile passes through sand
+          if (!isToneChar(t.char) && s.catGrains.length > 0 && moveSpeed > 18) {
+            const tzSand = getTileDragZone(Math.min(tileBotY - 2, t.y + th * 0.5), cfg, t.char);
+            const tRight = t.x + cfg.tileSize;
+            let pushedSand = false;
+            for (let gi = 0; gi < s.catGrains.length; gi++) {
+              const g = s.catGrains[gi];
+              if (g.zone !== tzSand) continue;
+              if (g.x >= t.x - 4 && g.x <= tRight + 4 && g.y >= t.y - 4 && g.y <= tileBotY + 4) {
+                const side = g.x < tileCx ? -1 : 1;
+                g.settled = false;
+                g.vx += (t.flyVx ?? 0) * 0.65 + side * (55 + Math.random() * 55);
+                g.vy -= 85 + Math.random() * 95 + Math.abs(t.flyVy ?? 0) * 0.15;
+                pushedSand = true;
+              }
+            }
+            if (pushedSand) {
+              s.sandActive = true;
+              s.sandSorted = false;
+            }
+          }
+
+          let inWater = false;
+          if (hasWaterAny) {
+            const tz = getTileDragZone(Math.min(tileBotY - 2, t.y + th * 0.5), cfg, t.char);
+            const pool = s.waterPools[tz];
+            const depth = getWaterDepthAt(pool, tileCx);
+            if (depth >= 4 && tileBotY >= pool.floorY - depth) {
+              inWater = true;
+              if (moveSpeed > 35 && Math.abs(t.flyVx ?? 0) > 25) {
+                if (displaceWaterAt(pool, tileCx, 40, t.flyVx ?? 0)) {
+                  s.waterActive = true;
+                }
+              }
+              if (!s.waterSubmergedIds.has(t.id)) {
+                s.waterSubmergedIds.add(t.id);
+                const entrySpeed = moveSpeed;
+                if (entrySpeed > 95) {
+                  // Splash & ripples when thrown tile plunges into water
+                  const strength = Math.min(1.15, Math.max(0.45, entrySpeed / 420));
+                  splashWaterAt(pool, tileCx, 48, strength);
+                  s.waterActive = true;
+                  const splashCount = Math.min(
+                    MAX_AIRBORNE_WATER_DROPS - s.tuaSacDrops.length,
+                    Math.round(6 + Math.min(8, entrySpeed / 95))
+                  );
+                  const surfaceY = pool.floorY - depth;
+                  for (let k = 0; k < splashCount; k++) {
+                    const ratio = splashCount > 1 ? k / (splashCount - 1) - 0.5 : 0;
+                    s.tuaSacDrops.push({
+                      x: Math.max(pool.minX + 3, Math.min(pool.maxX - 3, tileCx + ratio * 52)),
+                      y: surfaceY - 1,
+                      vx: (t.flyVx ?? 0) * 0.18 + ratio * 220 + (Math.random() - 0.5) * 60,
+                      vy: -(115 + Math.min(175, entrySpeed * 0.25) + Math.random() * 90),
+                      floorY: pool.floorY,
+                      size: 1.7 + Math.random() * 1.5,
+                      settled: false,
+                      tone: 1,
+                      zone: tz,
+                    });
+                  }
+                  const now = performance.now();
+                  if (now - s.lastWaterSoundAt > 90) {
+                    s.lastWaterSoundAt = now;
+                    soundFX.playWaterSplash(Math.min(0.95, 0.35 + entrySpeed / 900));
+                  }
+                  // Brief underwater plunge hold before buoyancy lifts the tile back up
+                  s.waterHoldTimers.set(t.id, Math.min(0.75, 0.28 + entrySpeed / 1200));
+                  t.flyVx = (t.flyVx ?? 0) * 0.6;
+                  t.flyVy = (t.flyVy ?? 0) * 0.56;
+                }
+              }
+            } else {
+              s.waterSubmergedIds.delete(t.id);
+            }
+          } else {
+            s.waterSubmergedIds.delete(t.id);
+          }
+
+          const fric = inWater ? waterFriction : dryFriction;
+          const vx = (t.flyVx ?? 0) * fric;
+          const vy = (t.flyVy ?? 0) * fric;
           if (Math.hypot(vx, vy) < 10) {
             t.flyVx = 0;
             t.flyVy = 0;
@@ -3980,6 +4232,139 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           });
         }
         s.wasAnyTileMoving = anyMoving;
+
+        // Tick down underwater plunge hold timers
+        if (s.waterHoldTimers.size > 0) {
+          for (const [id, rem] of s.waterHoldTimers) {
+            const next = rem - dt;
+            if (next <= 0) {
+              s.waterHoldTimers.delete(id);
+            } else {
+              s.waterHoldTimers.set(id, next);
+            }
+          }
+        }
+
+        // Two-way buoyancy per connected word group with realistic draft, drain-plug anchoring, and spring overshoot
+        if (!isRewindingMotion && (hasWaterAny || s.waterFloatingIds.size > 0)) {
+          for (let gi = 0; gi < groups.length; gi++) {
+            const g = groups[gi];
+            const gTiles = g.tiles;
+            const gKey = gTiles[0]?.id ?? '';
+            if (gTiles.some((t) => t.id === s.drag?.tileId || panicIds?.has(t.id))) {
+              s.waterBuoyVels.delete(gKey);
+              continue;
+            }
+            const isPlayerGroup = gTiles.some((t) => playerIds.has(t.id));
+            if (isSteering && isPlayerGroup) {
+              for (let k = 0; k < gTiles.length; k++) {
+                s.waterFloatingIds.delete(gTiles[k].id);
+                s.waterHoldTimers.delete(gTiles[k].id);
+              }
+              s.waterBuoyVels.delete(gKey);
+              continue;
+            }
+
+            // Keep any tile pressed against the bottom-right drain slit anchored as a cork/stopper
+            const isDrainPlug = gTiles.some((t) => {
+              if (isToneChar(t.char)) return false;
+              const tz = getTileDragZone(t.y, cfg, t.char);
+              const p = s.waterPools[tz];
+              return (
+                p &&
+                p.maxX - p.minX >= 300 &&
+                t.x + cfg.tileSize >= p.maxX - 24 &&
+                t.y + getTileTotalHeight(t.char, cfg) >= p.floorY - 22
+              );
+            });
+            if (isDrainPlug) {
+              for (let k = 0; k < gTiles.length; k++) {
+                s.waterFloatingIds.delete(gTiles[k].id);
+              }
+              s.waterBuoyVels.delete(gKey);
+              continue;
+            }
+
+            const alreadyFloating = gTiles.some((t) => s.waterFloatingIds.has(t.id));
+            const info = getGroupWaterInfo(gTiles, s.waterPools, cfg, alreadyFloating ? 0 : 6);
+            if (!info) continue;
+
+            const draftPx = cfg.tileSize * 0.28; // realistic ~28% submerged draft for wooden/ceramic block
+            const isTouchingWater = info.avgWaterH >= 6 && info.groupBottomY >= info.surfaceY - 8;
+            if (isTouchingWater) {
+              for (let k = 0; k < gTiles.length; k++) {
+                s.waterFloatingIds.add(gTiles[k].id);
+              }
+            } else if (!alreadyFloating) {
+              continue;
+            }
+
+            const sinkInset = Math.min(info.avgWaterH, draftPx);
+            const targetBottomY = Math.min(info.pool.floorY, info.surfaceY + sinkInset);
+            const diffY = targetBottomY - info.groupBottomY;
+            const isHeldUnderwater = gTiles.some((t) => (s.waterHoldTimers.get(t.id) ?? 0) > 0);
+
+            if (isHeldUnderwater && diffY < 0) {
+              s.waterBuoyVels.set(gKey, 0);
+              continue;
+            }
+
+            // Lightly damped vertical buoyancy spring gives realistic rise & soft waterline overshoot
+            let vyB = s.waterBuoyVels.get(gKey) ?? 0;
+            const springK = diffY < 0 ? 34 : 42;
+            vyB += diffY * springK * dt;
+            vyB *= Math.exp(-5.6 * dt);
+            const rawDeltaY = vyB * dt;
+
+            if (Math.abs(diffY) > 0.35 || Math.abs(vyB) > 2) {
+              const pb = getParticleRoomBounds(info.zone, cfg);
+              const minGroupY = Math.min(...gTiles.map((t) => t.y));
+              const minAllowedDelta = (pb.minY + 4) - minGroupY;
+              const maxAllowedDelta = info.pool.floorY - info.groupBottomY;
+              const deltaY = Math.max(minAllowedDelta, Math.min(maxAllowedDelta, rawDeltaY));
+              if (deltaY !== rawDeltaY) vyB *= 0.2;
+              if (Math.abs(deltaY) > 0.005) {
+                for (let k = 0; k < gTiles.length; k++) {
+                  gTiles[k].y += deltaY;
+                }
+              }
+              s.waterBuoyVels.set(gKey, vyB);
+            } else {
+              s.waterBuoyVels.delete(gKey);
+              if (info.avgWaterH < 1.0) {
+                for (let k = 0; k < gTiles.length; k++) {
+                  s.waterFloatingIds.delete(gTiles[k].id);
+                }
+              }
+            }
+
+            // Damped angular spring coupled to the ACTUAL water slope under the left/right edges of the group
+            const baseRef = gTiles.filter((t) => !isToneChar(t.char));
+            const refSpanTiles = baseRef.length > 0 ? baseRef : gTiles;
+            const spanMinX = Math.min(...refSpanTiles.map((t) => t.x));
+            const spanMaxX = Math.max(...refSpanTiles.map((t) => t.x)) + cfg.tileSize;
+            const spanW = Math.max(24, spanMaxX - spanMinX);
+            const hL = getWaterDepthAt(info.pool, spanMinX + spanW * 0.12);
+            const hR = getWaterDepthAt(info.pool, spanMaxX - spanW * 0.12);
+            const slopeDiff = hL - hR;
+            const waveTilt =
+              Math.abs(slopeDiff) > 0.22
+                ? Math.max(-0.24, Math.min(0.24, Math.atan2(slopeDiff, spanW * 0.76) * 1.45))
+                : 0;
+            const restDrift =
+              info.avgWaterH >= 6
+                ? Math.sin(timeSec * 0.95 + info.seed * 0.37) * 0.013
+                : 0;
+            const targetAngle = waveTilt + restDrift;
+            let ang = s.waterFloatAngles.get(gKey) ?? 0;
+            let angV = s.waterFloatAngVels.get(gKey) ?? 0;
+            angV += (targetAngle - ang) * 44 * dt;
+            angV *= Math.exp(-6.0 * dt);
+            ang += angV * dt;
+            s.waterFloatAngles.set(gKey, ang);
+            s.waterFloatAngVels.set(gKey, angV);
+          }
+        }
 
         // Player walking over floor candy ("viên cẹo của ác nhân!") or fried fish ("có con cá chiên")
         if (playerIds.size >= 2) {
@@ -4513,6 +4898,47 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         useUnifiedFatUSac &&
         (s.hoveredTileId === uSacU?.id || s.hoveredTileId === uSacTone?.id);
 
+      // Compute per-group floating pose driven by real wave-slope spring physics (level & serene when calm)
+      const floatingTileMap = new Map<
+        string,
+        { bobY: number; tiltAngle: number; pivot: { x: number; y: number } }
+      >();
+      const floatingGroupMap = new Map<
+        number,
+        { bobY: number; tiltAngle: number; pivot: { x: number; y: number } }
+      >();
+      if (hasAnyPoolWater(s.waterPools)) {
+        const cutIds = s.tacCutscene
+          ? new Set([s.tacCutscene.tId, s.tacCutscene.aId, s.tacCutscene.cId, s.tacCutscene.toneId])
+          : null;
+        const panicIdsRender = s.aSacPanic
+          ? new Set([s.aSacPanic.aId, s.aSacPanic.toneId])
+          : null;
+        const playerMoving = Math.hypot(s.velX, s.velY) > 15 || s.floorSteering;
+        for (let gi = 0; gi < groups.length; gi++) {
+          const g = groups[gi];
+          const gTiles = g.tiles;
+          if (!gTiles.some(isTileVisible)) continue;
+          if (gTiles.some((t) => t.id === s.drag?.tileId || panicIdsRender?.has(t.id) || cutIds?.has(t.id))) {
+            continue;
+          }
+          if (playerMoving && gTiles.some((t) => playerTileIds.has(t.id))) continue;
+          if (!gTiles.some((t) => s.waterFloatingIds.has(t.id))) continue;
+
+          const info = getGroupWaterInfo(gTiles, s.waterPools, cfg);
+          if (!info || info.groupBottomY < info.surfaceY - 8) continue;
+
+          const gKey = gTiles[0]?.id ?? '';
+          const bobY = Math.sin(timeSec * 1.15 + info.seed * 0.43) * Math.min(1.1, info.avgWaterH * 0.035);
+          const tiltAngle = s.waterFloatAngles.get(gKey) ?? 0;
+          const pivot = { x: info.centerX, y: info.surfaceY };
+          floatingGroupMap.set(gi, { bobY, tiltAngle, pivot });
+          for (let k = 0; k < gTiles.length; k++) {
+            floatingTileMap.set(gTiles[k].id, { bobY, tiltAngle, pivot });
+          }
+        }
+      }
+
       const getTileAnimMods = (tile: LetterTile) => {
         const hostId = toneToHostId.get(tile.id);
         let tiltAngle = 0;
@@ -4553,13 +4979,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             y: tile.vy - tile.z + cfg.tileSize + cfg.tileDepth,
           };
           scaleYMultiplier = 1 + Math.sin(timeSec * 12.4 + phase) * 0.045 * s.caAnim;
+        } else {
+          const fl = floatingTileMap.get(tile.id);
+          if (fl) {
+            droopY = fl.bobY;
+            tiltAngle = fl.tiltAngle;
+            tiltPivot = fl.pivot;
+          }
         }
         return { tiltAngle, tiltPivot, droopY, scaleYMultiplier };
       };
 
+      // Draw calm static/waving water pools and small corner drain pipes beneath floating tiles
+      const allWaterPools = SAND_ZONE_LIST.map((z) => s.waterPools[z]);
+      drawTuaSacWaterPools(ctx, allWaterPools);
+      drawWaterDrainPipes(ctx, allWaterPools);
+
       // Pass 1: all ground shadows behind all tiles so enlarged words like "quá" never get covered
       for (const tile of sortedTiles) {
         if (!isTileVisible(tile)) continue;
+        if (floatingTileMap.has(tile.id)) continue;
         if (useUnifiedFatUSac && uSacU && tile.id === uSacU.id) {
           drawFatUSacGroupShadow(ctx, uSacU, cfg, s.uSacFatAnim, fatUSacHovered);
           continue;
@@ -4610,7 +5049,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Outer contour border wrapping around all formed words
-      for (const g of groups) {
+      for (let gi = 0; gi < groups.length; gi++) {
+        const g = groups[gi];
         if (!g.isWord || g.tiles.length < 2) continue;
         if (!g.tiles.some(isTileVisible)) continue;
         if (g.isCaSac && s.caSacAnim > 0.25) {
@@ -4627,14 +5067,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   ? 'rgba(38, 24, 16, 0.78)'
                   : 'rgba(38, 24, 16, 0.58)';
 
+        const oSacTilting = g.isOSac && s.oSacTiltAnim > 0.005;
+        const flGroup = !oSacTilting && !(g.isUa && s.uaAnim > 0.01) && !(g.isCa && s.caAnim > 0.01)
+          ? floatingGroupMap.get(gi)
+          : undefined;
+
         drawWordOutline(ctx, g, cfg, {
           time: timeSec,
           scaleMultiplier: g.isQuaSac ? s.quaSacScale : g.isUt ? s.utScale : 1,
           scalePivot: g.isQuaSac ? s.quaSacPivot : g.isUt ? s.utScalePivot : null,
-          tiltAngle: g.isOSac && s.oSacTiltAnim > 0.005 ? s.oSacTiltAnim * 0.24 : 0,
-          tiltPivot: g.isOSac && s.oSacTiltAnim > 0.005 ? s.oSacTiltPivot : null,
+          tiltAngle: oSacTilting ? s.oSacTiltAnim * 0.24 : flGroup ? flGroup.tiltAngle : 0,
+          tiltPivot: oSacTilting ? s.oSacTiltPivot : flGroup ? flGroup.pivot : null,
           fatProgress: g.isUSac ? s.uSacFatAnim : 0,
-          droopOffset: g.isUa ? 5 * s.uaAnim : 0,
+          droopOffset: (g.isUa ? 5 * s.uaAnim : 0) + (flGroup ? flGroup.bobY : 0),
           cardFade: g.isAt ? s.atCardAnim : 0,
           strokeColor: outlineStroke,
         });
@@ -4767,6 +5212,56 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             });
           }
         );
+
+        // Translucent submerged water draft & delicate waterline meniscus where each tile meets the water surface
+        if (hasAnyPoolWater(s.waterPools) && !isDragging) {
+          const holdRem = s.waterHoldTimers.get(tile.id) ?? 0;
+          const tZone = getTileDragZone(tile.vy, cfg, tile.char);
+          const pool = s.waterPools[tZone];
+          const tDepth = getWaterDepthAt(pool, tile.vx + cfg.tileSize * 0.5);
+          if (tDepth >= 4) {
+            const totalH = getTileTotalHeight(tile.char, cfg);
+            const fl = floatingTileMap.get(tile.id);
+            const tileTopY = tile.vy - tile.z + (fl ? fl.bobY : 0);
+            const tileBotY = tileTopY + totalH;
+            const surfY = pool.floorY - tDepth;
+            const submergedPx = Math.min(totalH, tileBotY - surfY);
+            if (submergedPx > 2 || holdRem > 0) {
+              const alpha =
+                holdRem > 0
+                  ? 0.34 + 0.24 * Math.min(1, holdRem / 0.25)
+                  : fl
+                    ? 0.34
+                    : Math.min(0.42, Math.max(0, (submergedPx - 6) / 30));
+              if (alpha > 0.02) {
+                const clipTopY = Math.max(tileTopY, surfY);
+                const veilH = Math.max(0, tileBotY - clipTopY);
+                if (veilH > 1) {
+                  ctx.save();
+                  if (fl && fl.tiltAngle !== 0) {
+                    ctx.translate(fl.pivot.x, fl.pivot.y);
+                    ctx.rotate(fl.tiltAngle);
+                    ctx.translate(-fl.pivot.x, -fl.pivot.y);
+                  }
+                  ctx.fillStyle = `rgba(56, 178, 240, ${alpha.toFixed(3)})`;
+                  ctx.beginPath();
+                  ctx.roundRect(tile.vx, clipTopY, cfg.tileSize, veilH, [0, 0, 6, 6]);
+                  ctx.fill();
+                  // Crisp subtle meniscus gleam right where the floating tile cuts the water surface
+                  if (surfY > tileTopY + 2 && surfY < tileBotY - 2) {
+                    ctx.strokeStyle = 'rgba(225, 246, 255, 0.72)';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.moveTo(tile.vx + 1.5, surfY);
+                    ctx.lineTo(tile.vx + cfg.tileSize - 1.5, surfY);
+                    ctx.stroke();
+                  }
+                  ctx.restore();
+                }
+              }
+            }
+          }
+        }
       }
 
       if (
@@ -4805,12 +5300,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       if (s.tuaSacDrops.length > 0) {
-        const waterZoneRects: Partial<Record<string, { minX: number; maxX: number; floorY: number }>> = {};
-        for (const z of SAND_ZONE_LIST) {
-          const pb = getParticleRoomBounds(z, cfg);
-          waterZoneRects[z] = { minX: pb.minX, maxX: pb.maxX, floorY: pb.floorY };
-        }
-        drawTuaSacWaterDrops(ctx, s.tuaSacDrops, timeSec, waterZoneRects);
+        drawTuaSacWaterDrops(ctx, s.tuaSacDrops);
       }
 
       if (s.floorCandy) {
@@ -5102,11 +5592,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       if (s.quoSwipe) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         drawQuoShadowSwipe(
           ctx,
-          VIEW_W,
-          VIEW_H,
-          s.cameraY,
+          canvas.width / dpr,
+          canvas.height / dpr,
           s.quoSwipe.elapsed / s.quoSwipe.duration
         );
       }
@@ -5308,32 +5798,68 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
   const stirWaterAt = (wx: number, wy: number, moveVx: number, moveVy: number, burst = false) => {
     const s = stateRef.current;
-    if (s.tuaSacDrops.length === 0 || !isPointInCurrentRoom(wy)) return false;
-    const radius = burst ? 30 : 44;
-    let touched = 0;
+    if (!isPointInCurrentRoom(wy)) return false;
+    const zone = getTileDragZone(wy, WORLD_CONFIG, 'a');
+    const pool = s.waterPools[zone];
+    if (!pool) return false;
+    const depth = getWaterDepthAt(pool, wx);
+    const hitPadTop = burst ? 34 : 24;
+    if (depth < 1.5 || wy < pool.floorY - depth - hitPadTop || wy > pool.floorY + 14) {
+      return false;
+    }
 
-    for (const d of s.tuaSacDrops) {
-      if (!isZoneInCurrentRoom(d.zone)) continue;
-      const dx = d.x - wx;
-      const dy = d.y - wy;
-      const dist = Math.hypot(dx, dy);
-      if (dist <= radius) {
-        touched++;
-        const falloff = 1 - dist / radius;
-        const inv = dist > 1 ? 1 / dist : 1;
-        const radialPush = (burst ? 210 : 120) * falloff;
-        d.settled = false;
-        d.vx += moveVx * 0.34 * falloff + dx * inv * radialPush + (Math.random() - 0.5) * 95;
-        d.vy -= (burst ? 225 : 135) * (0.45 + 0.65 * falloff) + Math.random() * 115;
+    if (burst) {
+      const strength = Math.min(1.15, Math.max(0.55, depth / 20));
+      if (!splashWaterAt(pool, wx, 56, strength)) return false;
+      s.waterActive = true;
+
+      // Crisp fountain-like crown splash of surrounding water shooting upward
+      const splashCount = Math.min(
+        MAX_AIRBORNE_WATER_DROPS - s.tuaSacDrops.length,
+        Math.round(14 + Math.min(10, depth * 0.22))
+      );
+      const surfaceY = pool.floorY - depth;
+      for (let k = 0; k < splashCount; k++) {
+        const ratio = splashCount > 1 ? k / (splashCount - 1) - 0.5 : 0; // -0.5..0.5
+        const isCenter = Math.abs(ratio) < 0.18;
+        const spreadX = ratio * (isCenter ? 36 : 82) + (Math.random() - 0.5) * 14;
+        const upSpeed = (isCenter ? 240 : 145) + Math.random() * (isCenter ? 130 : 105);
+        const sideSpeed = ratio * 280 + (Math.random() - 0.5) * 65;
+        s.tuaSacDrops.push({
+          x: Math.max(pool.minX + 3, Math.min(pool.maxX - 3, wx + spreadX)),
+          y: surfaceY - 1,
+          vx: sideSpeed,
+          vy: -upSpeed,
+          floorY: pool.floorY,
+          size: 1.7 + Math.random() * (isCenter ? 1.9 : 1.4),
+          settled: false,
+          tone: 1,
+          zone,
+        });
+      }
+    } else {
+      const radius = 48;
+      const pushVx = Math.abs(moveVx) > 10 ? moveVx : (Math.random() < 0.5 ? -1 : 1) * 120;
+      if (!displaceWaterAt(pool, wx, radius, pushVx)) return false;
+      s.waterActive = true;
+      const swipeDrops = Math.min(2, MAX_AIRBORNE_WATER_DROPS - s.tuaSacDrops.length);
+      for (let k = 0; k < swipeDrops; k++) {
+        s.tuaSacDrops.push({
+          x: wx + (Math.random() - 0.5) * 20,
+          y: pool.floorY - depth - 1,
+          vx: moveVx * 0.25 + (Math.random() - 0.5) * 100,
+          vy: -Math.max(70, Math.abs(moveVy) * 0.15 + 85 + Math.random() * 65),
+          floorY: pool.floorY,
+          size: 1.6 + Math.random() * 1.3,
+          settled: false,
+          tone: 1,
+          zone,
+        });
       }
     }
 
-    if (touched === 0) return false;
-    s.waterActive = true;
-    s.waterSorted = false;
-
     const now = performance.now();
-    if (now - s.lastWaterSoundAt > 120) {
+    if (now - s.lastWaterSoundAt > 110) {
       s.lastWaterSoundAt = now;
       soundFX.playWaterSplash(burst ? 0.85 : 0.45);
     }
@@ -5512,6 +6038,58 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       s.lastDragX = dragged.x;
       s.lastDragY = dragged.y;
       s.lastDragTime = now;
+
+      // Dragged letter physically pushes sand grains and displaces/splashes water
+      if (moveDist >= 1.5 && !isToneChar(dragged.char)) {
+        const dH = getTileTotalHeight(dragged.char, WORLD_CONFIG);
+        const dBot = dragged.y + dH;
+        const dRight = dragged.x + WORLD_CONFIG.tileSize;
+        const dCx = dragged.x + WORLD_CONFIG.tileSize * 0.5;
+        const dZone = getTileDragZone(Math.min(dBot - 2, dragged.y + dH * 0.5), WORLD_CONFIG, dragged.char);
+
+        if (s.catGrains.length > 0) {
+          let pushedAnySand = false;
+          for (let gi = 0; gi < s.catGrains.length; gi++) {
+            const g = s.catGrains[gi];
+            if (g.zone !== dZone) continue;
+            if (g.x >= dragged.x - 4 && g.x <= dRight + 4 && g.y >= dragged.y - 4 && g.y <= dBot + 4) {
+              const side = g.x < dCx ? -1 : 1;
+              g.settled = false;
+              g.vx += instVx * 0.35 + side * (55 + Math.random() * 55);
+              g.vy -= 80 + Math.random() * 90 + Math.abs(instVy) * 0.12;
+              pushedAnySand = true;
+            }
+          }
+          if (pushedAnySand) {
+            s.sandActive = true;
+            s.sandSorted = false;
+          }
+        }
+
+        const pool = s.waterPools[dZone];
+        if (pool) {
+          const depth = getWaterDepthAt(pool, dCx);
+          if (depth >= 3 && dBot >= pool.floorY - depth - 2 && dragged.y <= pool.floorY) {
+            const pushVx = Math.abs(instVx) > 20 ? instVx : (Math.random() < 0.5 ? -1 : 1) * 90;
+            if (displaceWaterAt(pool, dCx, WORLD_CONFIG.tileSize * 0.85, pushVx)) {
+              s.waterActive = true;
+              if (s.tuaSacDrops.length < MAX_AIRBORNE_WATER_DROPS && Math.hypot(instVx, instVy) > 140) {
+                s.tuaSacDrops.push({
+                  x: Math.max(pool.minX + 3, Math.min(pool.maxX - 3, dCx + (Math.random() - 0.5) * 28)),
+                  y: pool.floorY - depth - 1,
+                  vx: instVx * 0.2 + (Math.random() - 0.5) * 110,
+                  vy: -(90 + Math.random() * 90),
+                  floorY: pool.floorY,
+                  size: 1.6 + Math.random() * 1.3,
+                  settled: false,
+                  tone: 1,
+                  zone: dZone,
+                });
+              }
+            }
+          }
+        }
+      }
     }
 
     const rawSnap = findSnapCandidate(
@@ -5592,7 +6170,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
 
     // Gentle cursor swipe on sand pile or water puddle lets player scatter particles playfully on hover
-    if ((s.catGrains.length > 0 || s.tuaSacDrops.length > 0) && !s.hoveredAcArrow && !s.hoveredQ3Choice) {
+    if ((s.catGrains.length > 0 || hasAnyPoolWater(s.waterPools)) && !s.hoveredAcArrow && !s.hoveredQ3Choice) {
       const prev = s.lastSandPointer ?? { x: wx, y: wy };
       const dist = Math.hypot(wx - prev.x, wy - prev.y);
       if (dist > 4) {
@@ -5786,6 +6364,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (s.aSacPanic && (hit.id === s.aSacPanic.aId || hit.id === s.aSacPanic.toneId)) {
         s.aSacPanic = null;
       }
+      s.waterFloatingIds.delete(hit.id);
+      s.waterSubmergedIds.delete(hit.id);
+      s.waterHoldTimers.delete(hit.id);
+      s.waterBuoyVels.delete(hit.id);
+      s.waterFloatAngles.delete(hit.id);
+      s.waterFloatAngVels.delete(hit.id);
       hit.flyVx = 0;
       hit.flyVy = 0;
       hit.targetZ = 18;
@@ -5986,6 +6570,46 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         throwVel
       );
       s.tiles = nextTiles;
+      // Gentle entry splash & brief plunge hold if dropped directly into deep water
+      if (hasAnyPoolWater(s.waterPools)) {
+        const droppedTile = nextTiles.find((t) => t.id === dragged.id);
+        if (droppedTile) {
+          const dTh = getTileTotalHeight(droppedTile.char, WORLD_CONFIG);
+          const tBotY = droppedTile.y + dTh;
+          const tz = getTileDragZone(Math.min(tBotY - 2, droppedTile.y + dTh * 0.5), WORLD_CONFIG, droppedTile.char);
+          const pool = s.waterPools[tz];
+          const tCx = droppedTile.x + WORLD_CONFIG.tileSize * 0.5;
+          const depth = getWaterDepthAt(pool, tCx);
+          if (depth >= 12 && tBotY > pool.floorY - depth + 14) {
+            const surfY = pool.floorY - depth;
+            const strength = Math.min(1.0, Math.max(0.45, throwSpeed / 450 + 0.35));
+            splashWaterAt(pool, tCx, 46, strength);
+            s.waterActive = true;
+            s.waterSubmergedIds.add(droppedTile.id);
+            s.waterHoldTimers.set(droppedTile.id, Math.min(0.65, 0.28 + throwSpeed / 1200));
+            const splashCount = Math.min(MAX_AIRBORNE_WATER_DROPS - s.tuaSacDrops.length, 8);
+            for (let k = 0; k < splashCount; k++) {
+              const ratio = splashCount > 1 ? k / (splashCount - 1) - 0.5 : 0;
+              s.tuaSacDrops.push({
+                x: Math.max(pool.minX + 3, Math.min(pool.maxX - 3, tCx + ratio * 46)),
+                y: surfY - 1,
+                vx: ratio * 190 + (Math.random() - 0.5) * 50,
+                vy: -(115 + Math.random() * 110),
+                floorY: pool.floorY,
+                size: 1.7 + Math.random() * 1.4,
+                settled: false,
+                tone: 1,
+                zone: tz,
+              });
+            }
+            const now = performance.now();
+            if (now - s.lastWaterSoundAt > 90) {
+              s.lastWaterSoundAt = now;
+              soundFX.playWaterSplash(0.6);
+            }
+          }
+        }
+      }
       if (
         s.dragStartedFromTa &&
         !s.hasShownTaSplitHint &&
@@ -6202,13 +6826,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       <AnimatePresence>
         {achievementBanner && (
-          <motion.div
+          <motion.button
             key={achievementBanner.key}
+            type="button"
+            onClick={() => {
+              if (achTimerRef.current) {
+                window.clearTimeout(achTimerRef.current);
+                achTimerRef.current = null;
+              }
+              setAchievementBanner(null);
+              onOpenAchievementsRef.current?.();
+            }}
+            aria-label="nhấn để xem danh sách thành tựu"
+            title="nhấn để xem thành tựu"
             initial={{ opacity: 0, x: 24, y: -8 }}
             animate={{ opacity: 1, x: 0, y: 0 }}
             exit={{ opacity: 0, x: 24 }}
+            whileHover={{ x: -3, scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 320, damping: 24 }}
-            className="pointer-events-none fixed top-[74px] right-4 z-30 overflow-visible"
+            className="pointer-events-auto cursor-pointer text-left fixed top-[74px] right-4 z-30 overflow-visible focus:outline-none"
           >
             <SketchFrame
               seed={808}
@@ -6247,7 +6884,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   )}
               </div>
             </SketchFrame>
-          </motion.div>
+          </motion.button>
         )}
       </AnimatePresence>
 
@@ -6296,7 +6933,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     ))}
                   </div>
                   {item.entry.note && (
-                    <div className="mt-auto pt-0.5 border-t border-[#261810]/15 text-[9px] sm:text-[10px] leading-tight text-[#594030] truncate">
+                    <div className="mt-auto pt-0.5 text-[9px] sm:text-[10px] leading-tight text-[#594030] truncate">
                       {item.entry.note}
                     </div>
                   )}
@@ -6338,7 +6975,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 wobble={1.0}
                 className="w-full h-full px-4 py-3.5 sm:px-5 sm:py-4 text-[#261810] flex flex-col overflow-hidden"
               >
-                <div className="flex items-start justify-between gap-3 shrink-0 pb-2 border-b border-[#261810]/15">
+                <div className="flex items-start justify-between gap-3 shrink-0 pb-2">
                   <div className="flex items-center gap-2 text-[19px] sm:text-[21px] font-bold leading-snug text-[#261810]">
                     <BookOpen className="w-5 h-5 shrink-0 text-[#594030]" strokeWidth={2.2} />
                     <span>{expandedDict.entry.title}</span>
@@ -6364,7 +7001,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     ))}
                   </div>
                   {expandedDict.entry.note && (
-                    <div className="pt-2.5 border-t border-dashed border-[#261810]/20 text-[13.5px] sm:text-[14.5px] leading-relaxed text-[#594030]">
+                    <div className="pt-2.5 text-[13.5px] sm:text-[14.5px] leading-relaxed text-[#594030]">
                       {expandedDict.entry.note}
                     </div>
                   )}

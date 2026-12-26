@@ -20,11 +20,17 @@ const CURSOR_ECHO_PATHS = [
  * Monochrome hand-drawn sketch cursor with slight smooth lag.
  * Only activates on fine-pointer (mouse/trackpad) devices.
  */
-export const SketchCursor: React.FC = () => {
+interface SketchCursorProps {
+  cursorLag?: boolean;
+}
+
+export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) => {
   const prefersReducedMotion = Boolean(useReducedMotion());
   const motionBlurEnabled = useMotionBlurEnabled();
   const boilFrame = useLineBoilFrame();
   const [enabled, setEnabled] = useState(false);
+  const cursorLagRef = useRef(cursorLag);
+  cursorLagRef.current = cursorLag;
   const cursorRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const blurAlignRef = useRef<SVGGElement | null>(null);
@@ -111,14 +117,25 @@ export const SketchCursor: React.FC = () => {
         visible = true;
         setVirtualCursorState(true, currentX, currentY);
         applyVisibility();
+      } else if (!cursorLagRef.current) {
+        setVirtualCursorState(true, targetX, targetY);
       }
-      detectContext(document.elementFromPoint(currentX, currentY) ?? e.target);
+      const probeX = cursorLagRef.current ? currentX : targetX;
+      const probeY = cursorLagRef.current ? currentY : targetY;
+      detectContext(document.elementFromPoint(probeX, probeY) ?? e.target);
     };
 
     const handleDown = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
       pressed = true;
-      detectContext(visible ? (document.elementFromPoint(currentX, currentY) ?? e.target) : e.target);
+      if (!cursorLagRef.current) {
+        targetX = e.clientX;
+        targetY = e.clientY;
+        setVirtualCursorState(true, targetX, targetY);
+      }
+      const probeX = cursorLagRef.current ? currentX : targetX;
+      const probeY = cursorLagRef.current ? currentY : targetY;
+      detectContext(visible ? (document.elementFromPoint(probeX, probeY) ?? e.target) : e.target);
     };
 
     const handleUp = () => {
@@ -137,14 +154,17 @@ export const SketchCursor: React.FC = () => {
 
     const handleOver = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
-      detectContext(visible ? (document.elementFromPoint(currentX, currentY) ?? e.target) : e.target);
+      const probeX = cursorLagRef.current ? currentX : targetX;
+      const probeY = cursorLagRef.current ? currentY : targetY;
+      detectContext(visible ? (document.elementFromPoint(probeX, probeY) ?? e.target) : e.target);
     };
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      const lerpFactor = prefersReducedMotion ? 1 : 1 - Math.exp(-24 * dt);
+      const lerpFactor =
+        prefersReducedMotion || !cursorLagRef.current ? 1 : 1 - Math.exp(-24 * dt);
       const prevX = currentX;
       const prevY = currentY;
       currentX += (targetX - currentX) * lerpFactor;

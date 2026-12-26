@@ -726,6 +726,7 @@ export function drawWordOutline(
     scalePivot?: { x: number; y: number } | null;
     tiltAngle?: number;
     tiltPivot?: { x: number; y: number } | null;
+    scaleYMultiplier?: number;
     fatProgress?: number;
     droopOffset?: number;
     cardFade?: number;
@@ -739,6 +740,7 @@ export function drawWordOutline(
     scalePivot = null,
     tiltAngle = 0,
     tiltPivot = null,
+    scaleYMultiplier = 1,
     fatProgress = 0,
     droopOffset = 0,
     cardFade = 0,
@@ -764,9 +766,10 @@ export function drawWordOutline(
     ctx.scale(scaleMultiplier, scaleMultiplier);
     ctx.translate(-scalePivot.x, -scalePivot.y);
   }
-  if (tiltAngle !== 0 && tiltPivot) {
+  if ((tiltAngle !== 0 || scaleYMultiplier !== 1) && tiltPivot) {
     ctx.translate(tiltPivot.x, tiltPivot.y);
-    ctx.rotate(tiltAngle);
+    if (tiltAngle !== 0) ctx.rotate(tiltAngle);
+    if (scaleYMultiplier !== 1) ctx.scale(1, scaleYMultiplier);
     ctx.translate(-tiltPivot.x, -tiltPivot.y);
   }
 
@@ -3877,6 +3880,14 @@ function getFriedFishCutoutSprite(): HTMLCanvasElement | null {
   return null;
 }
 
+export function preloadFriedFishSprite(): void {
+  getFriedFishCutoutSprite();
+}
+
+if (typeof window !== 'undefined') {
+  preloadFriedFishSprite();
+}
+
 export function drawCaSacFriedFish(
   ctx: CanvasRenderingContext2D,
   tiles: LetterTile[],
@@ -4109,233 +4120,554 @@ export function drawCatSandGrains(
   ctx.restore();
 }
 
-export interface WaterZoneRect {
+export interface WaterPoolState {
   minX: number;
   maxX: number;
   floorY: number;
+  binW: number;
+  heights: Float32Array;
+  velocities: Float32Array;
+  blockedEdge: Uint8Array;
+  drainBlocked: boolean;
+  maxDepth: number;
+  active: boolean;
+}
+
+export const WATER_BIN_W = 8;
+const WATER_COLOR = 'rgba(56, 178, 240, 0.72)';
+
+export function createWaterPool(
+  minX: number,
+  maxX: number,
+  floorY: number,
+  maxDepth: number
+): WaterPoolState {
+  const numBins = Math.max(4, Math.ceil((maxX - minX) / WATER_BIN_W));
+  return {
+    minX,
+    maxX,
+    floorY,
+    binW: WATER_BIN_W,
+    heights: new Float32Array(numBins),
+    velocities: new Float32Array(numBins),
+    blockedEdge: new Uint8Array(Math.max(1, numBins - 1)),
+    drainBlocked: false,
+    maxDepth: Math.max(24, maxDepth),
+    active: false,
+  };
+}
+
+export function getWaterDepthAt(pool: WaterPoolState, x: number): number {
+  const h = pool.heights;
+  const n = h.length;
+  if (n === 0 || x < pool.minX || x > pool.maxX) return 0;
+  const pos = (x - pool.minX) / pool.binW - 0.5;
+  if (pos <= 0) return h[0];
+  if (pos >= n - 1) return h[n - 1];
+  const i0 = Math.floor(pos);
+  const f = pos - i0;
+  return h[i0] * (1 - f) + h[i0 + 1] * f;
+}
+
+export function getWaterPoolMaxDepth(pool: WaterPoolState): number {
+  let max = 0;
+  const h = pool.heights;
+  for (let i = 0; i < h.length; i++) {
+    if (h[i] > max) max = h[i];
+  }
+  return max;
+}
+
+export function addWaterVolumeAt(pool: WaterPoolState, x: number, amount: number): void {
+  const h = pool.heights;
+  const be = pool.blockedEdge;
+  const n = h.length;
+  if (n === 0 || amount <= 0) return;
+  const idx = Math.max(0, Math.min(n - 1, Math.floor((x - pool.minX) / pool.binW)));
+  const maxD = pool.maxDepth;
+  const canL = idx > 0 && be[idx - 1] === 0;
+  const canR = idx < n - 1 && be[idx] === 0;
+  if (canL && canR) {
+    h[idx - 1] = Math.min(maxD, h[idx - 1] + amount * 0.25);
+    h[idx] = Math.min(maxD, h[idx] + amount * 0.5);
+    h[idx + 1] = Math.min(maxD, h[idx + 1] + amount * 0.25);
+  } else if (canL) {
+    h[idx] = Math.min(maxD, h[idx] + amount * 0.65);
+    h[idx - 1] = Math.min(maxD, h[idx - 1] + amount * 0.35);
+  } else if (canR) {
+    h[idx] = Math.min(maxD, h[idx] + amount * 0.65);
+    h[idx + 1] = Math.min(maxD, h[idx + 1] + amount * 0.35);
+  } else {
+    h[idx] = Math.min(maxD, h[idx] + amount);
+  }
+  pool.active = true;
+}
+
+export function displaceWaterAt(
+  pool: WaterPoolState,
+  x: number,
+  radius: number,
+  pushVx: number
+): boolean {
+  const h = pool.heights;
+  const v = pool.velocities;
+  const n = h.length;
+  if (n < 3) return false;
+  const centerIdx = Math.floor((x - pool.minX) / pool.binW);
+  const radBins = Math.max(1, Math.ceil(radius / pool.binW));
+  let touched = false;
+  const dir = pushVx >= 0 ? 1 : -1;
+  const strength = Math.min(1.6, Math.max(0.25, Math.abs(pushVx) / 420));
+
+  for (let i = Math.max(0, centerIdx - radBins); i <= Math.min(n - 1, centerIdx + radBins); i++) {
+    if (h[i] <= 0.6) continue;
+    const dist = Math.abs(i - centerIdx) / Math.max(1, radBins);
+    const falloff = 1 - dist;
+    const shift = Math.min(h[i] * 0.12, falloff * strength);
+    if (shift <= 0.02) continue;
+    const target = i + dir * 2;
+    if (target >= 0 && target < n && h[target] < pool.maxDepth) {
+      const edgeA = Math.min(i, i + dir);
+      const edgeB = Math.min(i + dir, target);
+      if (pool.blockedEdge[edgeA] === 1 || pool.blockedEdge[edgeB] === 1) continue;
+      const actual = Math.min(shift, pool.maxDepth - h[target]);
+      h[i] -= actual;
+      h[target] += actual;
+      v[i] -= falloff * 18 * strength;
+      v[target] += falloff * 18 * strength;
+      touched = true;
+    }
+  }
+  if (touched) pool.active = true;
+  return touched;
+}
+
+export function splashWaterAt(
+  pool: WaterPoolState,
+  x: number,
+  radius: number,
+  strength = 1
+): boolean {
+  const h = pool.heights;
+  const v = pool.velocities;
+  const n = h.length;
+  if (n < 5) return false;
+  const centerIdx = Math.max(0, Math.min(n - 1, Math.floor((x - pool.minX) / pool.binW)));
+  const radBins = Math.max(2, Math.ceil(radius / pool.binW));
+  const localDepth = h[centerIdx];
+  if (localDepth < 1.5) return false;
+
+  const amp = Math.min(localDepth * 0.42, 11.5 * strength);
+  const velAmp = Math.min(115, 78 * strength * Math.min(1.15, localDepth / 18 + 0.35));
+  let touched = false;
+
+  // Volume-conserving Mexican-hat splash impulse: dip at click, raised ring crests flanking left & right
+  const iStart = Math.max(0, centerIdx - radBins);
+  const iEnd = Math.min(n - 1, centerIdx + radBins);
+  let deltaSum = 0;
+  let velSum = 0;
+  const deltas: number[] = [];
+  const velDeltas: number[] = [];
+  for (let i = iStart; i <= iEnd; i++) {
+    const t = (i - centerIdx) / radBins; // -1..1
+    const env = Math.cos(t * Math.PI * 0.5);
+    const shape = (2.1 * t * t - 0.85) * env * env;
+    const dh = shape * amp;
+    const dv = shape * velAmp;
+    deltas.push(dh);
+    velDeltas.push(dv);
+    deltaSum += dh;
+    velSum += dv;
+  }
+
+  const count = iEnd - iStart + 1;
+  const deltaBias = deltaSum / count;
+  const velBias = velSum / count;
+  for (let idx = 0; idx < count; idx++) {
+    const i = iStart + idx;
+    if (h[i] <= 0.4) continue;
+    const nextH = Math.max(0, Math.min(pool.maxDepth, h[i] + (deltas[idx] - deltaBias)));
+    h[i] = nextH;
+    v[i] = Math.max(-180, Math.min(180, v[i] + (velDeltas[idx] - velBias)));
+    touched = true;
+  }
+
+  if (touched) pool.active = true;
+  return touched;
+}
+
+export function stepWaterPool(pool: WaterPoolState, dt: number): boolean {
+  if (!pool.active) return false;
+  const h = pool.heights;
+  const v = pool.velocities;
+  const be = pool.blockedEdge;
+  const n = h.length;
+  if (n === 0) {
+    pool.active = false;
+    return false;
+  }
+
+  const clampedDt = Math.min(0.033, Math.max(0.001, dt));
+  const substeps = 6;
+  const subDt = clampedDt / substeps;
+  // c = 58 bins/sec (464 px/sec); Courant number <= 0.32 << 0.7 for fast, stable equalization
+  const waveK = 58 * 58;
+  const damp = Math.exp(-3.1 * subDt);
+  const levelK = Math.min(0.24, subDt * 18.0);
+  const maxD = pool.maxDepth;
+
+  // Partition pool into independent connected components split wherever a tile blocks water
+  const segStarts: number[] = [];
+  const segEnds: number[] = [];
+  const segVols: number[] = [];
+  let sStart = 0;
+  let totalAll = 0;
+  for (let i = 0; i < n; i++) {
+    const isEnd = i === n - 1 || be[i] === 1;
+    if (isEnd) {
+      let vol = 0;
+      for (let k = sStart; k <= i; k++) vol += h[k];
+      segStarts.push(sStart);
+      segEnds.push(i);
+      segVols.push(vol);
+      totalAll += vol;
+      sStart = i + 1;
+    }
+  }
+
+  if (totalAll < 0.05) {
+    h.fill(0);
+    v.fill(0);
+    pool.active = false;
+    return false;
+  }
+
+  let anySegActive = false;
+  for (let sg = 0; sg < segStarts.length; sg++) {
+    const a = segStarts[sg];
+    const b = segEnds[sg];
+    const len = b - a + 1;
+    const targetVol = segVols[sg];
+    if (targetVol < 0.02) {
+      for (let i = a; i <= b; i++) {
+        h[i] = 0;
+        v[i] = 0;
+      }
+      continue;
+    }
+    if (len === 1) {
+      h[a] = Math.min(maxD, targetVol);
+      v[a] = 0;
+      continue;
+    }
+
+    for (let s = 0; s < substeps; s++) {
+      for (let i = a; i <= b; i++) {
+        const hL = i > a ? h[i - 1] : h[i];
+        const hR = i < b ? h[i + 1] : h[i];
+        const accel = (hL + hR - 2 * h[i]) * waveK;
+        const vL = i > a ? v[i - 1] : v[i];
+        const vR = i < b ? v[i + 1] : v[i];
+        const smoothV = v[i] + (vL + vR - 2 * v[i]) * 0.05;
+        v[i] = (smoothV + accel * subDt) * damp;
+      }
+
+      for (let i = a; i <= b; i++) {
+        let nextH = h[i] + v[i] * subDt;
+        if (nextH < 0) {
+          nextH = 0;
+          if (v[i] < 0) v[i] *= -0.2;
+        } else if (nextH > maxD) {
+          nextH = maxD;
+          if (v[i] > 0) v[i] *= -0.2;
+        }
+        h[i] = nextH;
+      }
+
+      for (let i = a; i < b; i++) {
+        const diff = (h[i] - h[i + 1]) * levelK;
+        h[i] -= diff;
+        h[i + 1] += diff;
+      }
+      for (let i = b - 1; i >= a; i--) {
+        const diff = (h[i] - h[i + 1]) * levelK;
+        h[i] -= diff;
+        h[i + 1] += diff;
+      }
+    }
+
+    let minH = Infinity;
+    let maxH = -Infinity;
+    let sumH = 0;
+    let maxAbsV = 0;
+    for (let i = a; i <= b; i++) {
+      const hv = h[i];
+      if (hv < minH) minH = hv;
+      if (hv > maxH) maxH = hv;
+      sumH += hv;
+      const av = Math.abs(v[i]);
+      if (av > maxAbsV) maxAbsV = av;
+    }
+
+    if (sumH > 0.05 && targetVol / len < maxD - 0.1) {
+      const drift = (targetVol - sumH) / len;
+      if (Math.abs(drift) > 0.0005 && Math.abs(drift) < 1.5) {
+        for (let i = a; i <= b; i++) {
+          h[i] = Math.max(0, Math.min(maxD, h[i] + drift));
+        }
+      }
+    }
+
+    if (maxH - minH < 0.14 && maxAbsV < 0.7) {
+      const avg = Math.min(maxD, targetVol / len);
+      for (let i = a; i <= b; i++) {
+        h[i] = avg < 0.05 ? 0 : avg;
+        v[i] = 0;
+      }
+    } else {
+      anySegActive = true;
+    }
+  }
+
+  pool.active = anySegActive;
+  return anySegActive;
+}
+
+export function drainWaterPool(pool: WaterPoolState, dt: number): boolean {
+  if (pool.drainBlocked) return false;
+  const h = pool.heights;
+  const v = pool.velocities;
+  const n = h.length;
+  if (n < 3) return false;
+
+  // Measure only the connected segment touching the bottom-right drain slit
+  let segStart = n - 1;
+  while (segStart > 0 && pool.blockedEdge[segStart - 1] === 0) {
+    segStart--;
+  }
+
+  let segVol = 0;
+  for (let i = segStart; i < n; i++) segVol += h[i];
+  if (segVol < 0.05) return false;
+
+  const segLen = n - segStart;
+  const avgH = segVol / segLen;
+  if (avgH < 0.16) {
+    for (let i = segStart; i < n; i++) {
+      h[i] = 0;
+      v[i] = 0;
+    }
+    pool.active = true;
+    return false;
+  }
+
+  const pipeDepth = Math.max(h[n - 1], h[n - 2], h[n - 3]);
+  if (pipeDepth < 0.25) {
+    pool.active = true;
+    return true;
+  }
+
+  const clampedDt = Math.min(0.033, Math.max(0.001, dt));
+  const drainRatePx = 0.85 + pipeDepth * 0.038;
+  const targetDrainVol = Math.min(segVol, drainRatePx * segLen * clampedDt);
+  const w0 = segStart <= n - 3 ? 0.2 : 0;
+  const w1 = segStart <= n - 2 ? 0.35 : 0;
+  const w2 = 0.45;
+  const wSum = w0 + w1 + w2;
+  const d0 = w0 > 0 ? Math.min(h[n - 3], targetDrainVol * (w0 / wSum)) : 0;
+  const d1 = w1 > 0 ? Math.min(h[n - 2], targetDrainVol * (w1 / wSum)) : 0;
+  const d2 = Math.min(h[n - 1], targetDrainVol * (w2 / wSum));
+  if (w0 > 0) h[n - 3] -= d0;
+  if (w1 > 0) h[n - 2] -= d1;
+  h[n - 1] -= d2;
+
+  if (d0 + d1 + d2 > 0.0005) {
+    pool.active = true;
+    return true;
+  }
+  return false;
+}
+
+export function drawWaterDrainPipes(
+  ctx: CanvasRenderingContext2D,
+  pools: WaterPoolState[]
+) {
+  ctx.save();
+  for (let p = 0; p < pools.length; p++) {
+    const pool = pools[p];
+    // Draw hand-drawn drain channel only on main rooms (skip narrow hallway connectors)
+    if (pool.maxX - pool.minX < 300) continue;
+
+    const h = pool.heights;
+    const n = h.length;
+    const pipeDepth = n >= 3 ? Math.max(h[n - 1], h[n - 2], h[n - 3]) : 0;
+
+    const startX = pool.maxX - 1;
+    const wallOuterX = pool.maxX + 16;
+    const endX = pool.maxX + 1800;
+    const ch = 12;
+    const rimH = 8;
+    const topY = pool.floorY - ch;
+    const botY = pool.floorY;
+    const seed = 7200 + p * 37;
+
+    // 1. Carve clean warm paper channel straight through the hatched right room wall to screen edge
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(startX, topY, endX - startX, ch);
+
+    // Subtle hand-drawn floor grid tick continuation inside the channel
+    ctx.strokeStyle = 'rgba(38, 24, 16, 0.09)';
+    ctx.lineWidth = 1;
+    for (let gx = wallOuterX + 36; gx < endX; gx += 64) {
+      ctx.beginPath();
+      ctx.moveTo(gx, topY);
+      ctx.lineTo(gx, botY);
+      ctx.stroke();
+    }
+
+    // 2. Flat monochrome water stream flowing out along the channel when not blocked
+    if (pipeDepth >= 0.35 && !pool.drainBlocked) {
+      const streamH = Math.min(ch - 1.5, Math.max(2.5, pipeDepth * 0.65));
+      ctx.fillStyle = WATER_COLOR;
+      ctx.fillRect(startX - 1, botY - streamH, endX - startX + 1, streamH);
+    }
+
+    // 3. Matching hatched wall rims above and below the narrow channel so it matches the room wall style
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(wallOuterX, topY - rimH, endX - wallOuterX, rimH);
+    ctx.fillRect(wallOuterX, botY, endX - wallOuterX, rimH);
+    drawHatchRect(ctx, wallOuterX, topY - rimH, 680, rimH, 7, seed + 1, 'rgba(38, 24, 16, 0.2)');
+    drawHatchRect(ctx, wallOuterX, botY, 680, rimH, 7, seed + 2, 'rgba(38, 24, 16, 0.2)');
+
+    // 4. Hand-drawn ink borders using sketchLine so it shares the room's exact pen texture & line boil
+    ctx.strokeStyle = '#261810';
+    sketchLine(ctx, startX, topY, endX, topY, seed + 10, 2.0, true);
+    sketchLine(ctx, startX, botY, endX, botY, seed + 11, 2.0, true);
+    // Faint outer rim edges continuing off-screen
+    ctx.strokeStyle = 'rgba(38, 24, 16, 0.65)';
+    sketchLine(ctx, wallOuterX, topY - rimH, endX, topY - rimH, seed + 12, 1.4, false);
+    sketchLine(ctx, wallOuterX, botY + rimH, endX, botY + rimH, seed + 13, 1.4, false);
+    // Vertical cut caps where the channel exits the room wall
+    ctx.strokeStyle = '#261810';
+    sketchLine(ctx, wallOuterX, topY - rimH, wallOuterX, topY, seed + 14, 1.8, false);
+    sketchLine(ctx, wallOuterX, botY, wallOuterX, botY + rimH, seed + 15, 1.8, false);
+  }
+  ctx.restore();
+}
+
+export function drawTuaSacWaterPools(
+  ctx: CanvasRenderingContext2D,
+  pools: WaterPoolState[]
+) {
+  let anyVisible = false;
+  for (let p = 0; p < pools.length; p++) {
+    if (getWaterPoolMaxDepth(pools[p]) >= 0.25) {
+      anyVisible = true;
+      break;
+    }
+  }
+  if (!anyVisible) return;
+
+  ctx.save();
+  ctx.fillStyle = WATER_COLOR;
+
+  for (let p = 0; p < pools.length; p++) {
+    const pool = pools[p];
+    const h = pool.heights;
+    const n = h.length;
+    if (n === 0) continue;
+
+    let minH = Infinity;
+    let maxH = -Infinity;
+    let sumH = 0;
+    for (let i = 0; i < n; i++) {
+      const v = h[i];
+      if (v < minH) minH = v;
+      if (v > maxH) maxH = v;
+      sumH += v;
+    }
+    if (maxH < 0.25) continue;
+
+    // Completely settled pool: razor-clean static horizontal rectangle
+    if (!pool.active || maxH - minH < 0.2) {
+      const avgH = sumH / n;
+      if (avgH >= 0.25) {
+        ctx.fillRect(pool.minX, pool.floorY - avgH, pool.maxX - pool.minX, avgH);
+      }
+      continue;
+    }
+
+    // Actively leveling pool: smooth flat-capped curve without waves or jitter
+    let segStart = -1;
+    const renderSegment = (sIdx: number, eIdx: number) => {
+      if (eIdx < sIdx) return;
+      const leftEdgeX = Math.max(pool.minX, pool.minX + sIdx * pool.binW);
+      const rightEdgeX = Math.min(pool.maxX, pool.minX + (eIdx + 1) * pool.binW);
+
+      ctx.beginPath();
+      ctx.moveTo(leftEdgeX, pool.floorY);
+      const firstX = pool.minX + (sIdx + 0.5) * pool.binW;
+      const firstY = pool.floorY - h[sIdx];
+      ctx.quadraticCurveTo(leftEdgeX, firstY, firstX, firstY);
+
+      for (let i = sIdx; i < eIdx; i++) {
+        const x0 = pool.minX + (i + 0.5) * pool.binW;
+        const y0 = pool.floorY - h[i];
+        const x1 = pool.minX + (i + 1.5) * pool.binW;
+        const y1 = pool.floorY - h[i + 1];
+        ctx.quadraticCurveTo(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5);
+      }
+
+      const lastX = pool.minX + (eIdx + 0.5) * pool.binW;
+      const lastY = pool.floorY - h[eIdx];
+      ctx.quadraticCurveTo(rightEdgeX, lastY, rightEdgeX, pool.floorY);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    for (let i = 0; i < n; i++) {
+      if (h[i] > 0.25) {
+        if (segStart === -1) segStart = i;
+      } else if (segStart !== -1) {
+        renderSegment(segStart, i - 1);
+        segStart = -1;
+      }
+    }
+    if (segStart !== -1) {
+      renderSegment(segStart, n - 1);
+    }
+  }
+
+  ctx.restore();
 }
 
 export function drawTuaSacWaterDrops(
   ctx: CanvasRenderingContext2D,
-  drops: SandGrain[],
-  timeSec: number,
-  zoneRects: Partial<Record<string, WaterZoneRect>>
+  airborne: SandGrain[]
 ) {
-  if (drops.length === 0) return;
+  if (airborne.length === 0) return;
 
   ctx.save();
+  ctx.fillStyle = WATER_COLOR;
 
-  // 1) Group pool drops by zone to draw a smooth connected translucent liquid body
-  const BIN_W = 10;
-  const POOL_SLICE_H = 1.65;
-  const byZone = new Map<string, SandGrain[]>();
-  const airborne: SandGrain[] = [];
-  const settledCounts = new Map<string, number>();
-
-  for (let i = 0; i < drops.length; i++) {
-    const d = drops[i];
-    if (d.settled) {
-      settledCounts.set(d.zone, (settledCounts.get(d.zone) ?? 0) + 1);
-    }
-  }
-
-  for (let i = 0; i < drops.length; i++) {
-    const d = drops[i];
-    const rect = zoneRects[d.zone];
-    if (d.settled) {
-      let arr = byZone.get(d.zone);
-      if (!arr) {
-        arr = [];
-        byZone.set(d.zone, arr);
-      }
-      arr.push(d);
-      continue;
-    }
-    const approxPoolH = rect
-      ? ((settledCounts.get(d.zone) ?? 0) * POOL_SLICE_H) /
-        Math.max(1, (rect.maxX - rect.minX) / BIN_W)
-      : 0;
-    const isNearPool = d.y >= d.floorY - approxPoolH - 10;
-    if (!isNearPool) {
-      airborne.push(d);
-      continue;
-    }
-    let arr = byZone.get(d.zone);
-    if (!arr) {
-      arr = [];
-      byZone.set(d.zone, arr);
-    }
-    arr.push(d);
-    if (Math.hypot(d.vx, d.vy) > 95) {
-      airborne.push(d);
-    }
-  }
-
-  for (const [zoneKey, zDrops] of byZone) {
-    const rect = zoneRects[zoneKey];
-    if (!rect || zDrops.length === 0) continue;
-    const minX = rect.minX;
-    const maxX = rect.maxX;
-    const floorY = rect.floorY;
-    const numBins = Math.max(4, Math.ceil((maxX - minX) / BIN_W) + 1);
-    const heights = new Float32Array(numBins);
-
-    for (let i = 0; i < zDrops.length; i++) {
-      const d = zDrops[i];
-      // Contribute slightly broader Gaussian kernel so liquid merges seamlessly
-      const pos = (d.x - minX) / BIN_W;
-      const bi = Math.floor(pos);
-      const frac = pos - bi;
-      const weight = d.settled ? POOL_SLICE_H : POOL_SLICE_H * 0.65;
-      if (bi >= 0 && bi < numBins) heights[bi] += weight * (1 - frac);
-      if (bi + 1 >= 0 && bi + 1 < numBins) heights[bi + 1] += weight * frac;
-    }
-
-    // Two box-smooth passes for organic curved surface tension (no boxy steps!)
-    const tmp = new Float32Array(numBins);
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < numBins; i++) {
-        const l = i > 0 ? heights[i - 1] : heights[i];
-        const c = heights[i];
-        const r = i + 1 < numBins ? heights[i + 1] : heights[i];
-        tmp[i] = l * 0.25 + c * 0.5 + r * 0.25;
-      }
-      heights.set(tmp);
-    }
-
-    // Find max depth for gradient scaling
-    let maxH = 0;
-    for (let i = 0; i < numBins; i++) {
-      if (heights[i] > maxH) maxH = heights[i];
-    }
-    if (maxH > 0.35) {
-      // Build contiguous non-dry segments so separate puddles stay separate while merging naturally
-      let segStart = -1;
-      const renderSegment = (sIdx: number, eIdx: number) => {
-        if (eIdx < sIdx) return;
-        const pts: { x: number; y: number }[] = [];
-        for (let i = sIdx; i <= eIdx; i++) {
-          const x = Math.min(maxX, Math.max(minX, minX + i * BIN_W));
-          const h = heights[i];
-          const wave =
-            h > 1.2
-              ? Math.sin(x * 0.042 + timeSec * 3.4) * Math.min(1.6, h * 0.14) +
-                Math.sin(x * 0.095 - timeSec * 4.8) * Math.min(0.75, h * 0.07)
-              : 0;
-          pts.push({ x, y: floorY - Math.max(0.5, h + wave) });
-        }
-        const leftEdgeX = Math.max(minX, minX + (sIdx - 0.5) * BIN_W);
-        const rightEdgeX = Math.min(maxX, minX + (eIdx + 0.5) * BIN_W);
-
-        // Smooth closed water body path
-        const buildTopCurve = () => {
-          ctx.moveTo(leftEdgeX, floorY);
-          ctx.quadraticCurveTo(leftEdgeX, pts[0].y, pts[0].x, pts[0].y);
-          for (let k = 0; k < pts.length - 1; k++) {
-            const p0 = pts[k];
-            const p1 = pts[k + 1];
-            const mx = (p0.x + p1.x) * 0.5;
-            const my = (p0.y + p1.y) * 0.5;
-            ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
-          }
-          const last = pts[pts.length - 1];
-          ctx.quadraticCurveTo(last.x, last.y, rightEdgeX, floorY);
-        };
-
-        const topGradY = floorY - Math.max(12, maxH);
-        const bodyGrad = ctx.createLinearGradient(0, topGradY, 0, floorY);
-        bodyGrad.addColorStop(0, 'rgba(125, 211, 252, 0.54)');
-        bodyGrad.addColorStop(0.28, 'rgba(56, 189, 248, 0.62)');
-        bodyGrad.addColorStop(0.72, 'rgba(37, 99, 235, 0.68)');
-        bodyGrad.addColorStop(1, 'rgba(29, 78, 216, 0.78)');
-
-        ctx.beginPath();
-        buildTopCurve();
-        ctx.closePath();
-        ctx.fillStyle = bodyGrad;
-        ctx.fill();
-
-        // Subtle shimmering caustic light ribbons inside the pool
-        if (maxH > 6) {
-          ctx.save();
-          ctx.clip();
-          ctx.strokeStyle = 'rgba(224, 242, 254, 0.28)';
-          ctx.lineWidth = 1.6;
-          ctx.lineCap = 'round';
-          for (let rx = leftEdgeX + 18; rx < rightEdgeX - 18; rx += 54) {
-            const shift = Math.sin(timeSec * 2.1 + rx * 0.05) * 10;
-            const ry = floorY - maxH * (0.28 + 0.18 * Math.sin(rx * 0.11 + timeSec));
-            ctx.beginPath();
-            ctx.moveTo(rx + shift, ry);
-            ctx.lineTo(rx + shift + 22, ry - 0.5);
-            ctx.stroke();
-          }
-          ctx.restore();
-        }
-
-        // Glossy meniscus foam highlight hugging the water surface
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y + 0.6);
-        for (let k = 0; k < pts.length - 1; k++) {
-          const p0 = pts[k];
-          const p1 = pts[k + 1];
-          ctx.quadraticCurveTo(p0.x, p0.y + 0.6, (p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5 + 0.6);
-        }
-        const lastP = pts[pts.length - 1];
-        ctx.lineTo(lastP.x, lastP.y + 0.6);
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.9)';
-        ctx.lineWidth = 2.2;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-
-        // Faint crisp top contour so the liquid reads clearly against warm bright paper
-        ctx.strokeStyle = 'rgba(30, 64, 175, 0.34)';
-        ctx.lineWidth = 1.0;
-        ctx.stroke();
-      };
-
-      for (let i = 0; i < numBins; i++) {
-        if (heights[i] > 0.35) {
-          if (segStart === -1) segStart = i;
-        } else if (segStart !== -1) {
-          renderSegment(segStart, i - 1);
-          segStart = -1;
-        }
-      }
-      if (segStart !== -1) {
-        renderSegment(segStart, numBins - 1);
-      }
-    }
-  }
-
-  // 2) Airborne / splashing droplets stretched into velocity-aligned teardrops
+  // Only airborne / splashing droplets: flat single-color teardrops aligned to velocity
   for (let i = 0; i < airborne.length; i++) {
     const d = airborne[i];
     const speed = Math.hypot(d.vx, d.vy);
-    const baseR = d.size * 1.1;
-    const stretch = Math.min(2.9, 1 + speed / 260);
+    const r = Math.max(1.8, d.size * 1.15);
+    const headX = r * 0.95;
+    const tailX = r * Math.min(3.4, 1.45 + speed / 220);
     const ang = speed > 8 ? Math.atan2(d.vy, d.vx) : Math.PI * 0.5;
 
     ctx.save();
     ctx.translate(d.x, d.y);
     ctx.rotate(ang);
-
-    ctx.fillStyle =
-      d.tone === 0
-        ? 'rgba(37, 99, 235, 0.78)'
-        : d.tone === 1
-          ? 'rgba(56, 189, 248, 0.82)'
-          : 'rgba(186, 230, 253, 0.88)';
     ctx.beginPath();
-    ctx.ellipse(0, 0, baseR * stretch, baseR * (0.95 / Math.sqrt(stretch)), 0, 0, Math.PI * 2);
+    ctx.moveTo(headX, 0);
+    ctx.quadraticCurveTo(headX * 0.25, -r * 0.92, -tailX, 0);
+    ctx.quadraticCurveTo(headX * 0.25, r * 0.92, headX, 0);
+    ctx.closePath();
     ctx.fill();
-
-    if (d.size >= 1.8) {
-      ctx.fillStyle = 'rgba(255, 254, 248, 0.75)';
-      ctx.beginPath();
-      ctx.arc(baseR * 0.32, -baseR * 0.25, Math.max(0.65, baseR * 0.28), 0, Math.PI * 2);
-      ctx.fill();
-    }
     ctx.restore();
   }
 
@@ -4344,37 +4676,257 @@ export function drawTuaSacWaterDrops(
 
 export function drawQuoShadowSwipe(
   ctx: CanvasRenderingContext2D,
-  viewW: number,
-  viewH: number,
-  cameraY: number,
+  screenW: number,
+  screenH: number,
   progress: number
 ) {
-  if (progress <= 0 || progress >= 1) return;
+  if (progress <= 0 || progress >= 1 || screenW <= 0 || screenH <= 0) return;
 
-  // Snappy ease-in-out sweep
+  // Snappy ease-in-out sweep: whips fast right across the center of the viewport
   const ease =
     progress < 0.5
       ? 4 * progress * progress * progress
       : 1 - Math.pow(-2 * progress + 2, 3) / 2;
 
-  // Pivot anchored just outside the bottom-left corner of the viewport
-  const pivotX = -22;
-  const pivotY = cameraY + viewH + 22;
+  // Pivot anchored deeply outside the bottom-left corner of the FULL viewport
+  // so the base/shoulder end can never enter the visible screen on any aspect ratio.
+  const pivotX = -screenW * 0.22 - 120;
+  const pivotY = screenH * 1.28 + 120;
 
-  // Strictly clockwise rotation in canvas space (+angle = clockwise):
-  // starts pointing up-left (offscreen), sweeps across the whole screen, exits below-right
-  const startAngle = -Math.PI * 0.94;
-  const endAngle = Math.PI * 0.16;
+  const corners = [
+    { x: 0, y: 0 },
+    { x: screenW, y: 0 },
+    { x: 0, y: screenH },
+    { x: screenW, y: screenH },
+  ];
+  let minCornerAngle = Infinity;
+  let maxCornerAngle = -Infinity;
+  let maxCornerDist = 0;
+  let topLeftDist = Infinity;
+  let bottomRightDist = Infinity;
+
+  for (let i = 0; i < corners.length; i++) {
+    const c = corners[i];
+    const dx = c.x - pivotX;
+    const dy = c.y - pivotY;
+    const d = Math.hypot(dx, dy);
+    const a = Math.atan2(dy, dx);
+    if (a < minCornerAngle) minCornerAngle = a;
+    if (a > maxCornerAngle) maxCornerAngle = a;
+    if (d > maxCornerDist) maxCornerDist = d;
+    if (i === 0) topLeftDist = d;
+    if (i === 3) bottomRightDist = d;
+  }
+
+  const distCenter = Math.hypot(screenW * 0.5 - pivotX, screenH * 0.5 - pivotY);
+
+  // Generous close-up scale so the hand & forearm read huge and dramatic
+  const u = Math.min(Math.max(screenW, screenH) * 0.21, distCenter * 0.29);
+  const coreBlur = Math.max(7, Math.min(13, u * 0.038));
+  const outerBlur = coreBlur * 2.1;
+
+  // Axial positions along the arm so wrist, broad palm & thumb cross the center of the screen,
+  // while BOTH ends (backX behind the pivot, tipX past maxCornerDist) stay strictly off-screen.
+  const backX = -maxCornerDist * 0.7 - 480;
+  const tipX = maxCornerDist + outerBlur * 2 + 520;
+  const forearmSwellX = distCenter * 0.42;
+  const wristX = distCenter * 0.66;
+  const palmMidX = distCenter * 0.87;
+  const knuckleX = distCenter * 1.04;
+  const fingerSpan = tipX - knuckleX;
+  const fx1 = knuckleX + fingerSpan * 0.36;
+  const fx2 = knuckleX + fingerSpan * 0.72;
+  const fan = Math.min(0.62, (fingerSpan / Math.max(1, maxCornerDist)) * 0.5) * u;
+
+  // Strictly clockwise sweep from just off the top-left corner to just off the bottom-right corner
+  const enterPad = Math.atan2(1.02 * u + outerBlur * 1.8, Math.max(200, topLeftDist)) + 0.08;
+  const exitPad = Math.atan2(1.26 * u + outerBlur * 1.8, Math.max(200, bottomRightDist)) + 0.08;
+  const startAngle = minCornerAngle - enterPad;
+  const endAngle = maxCornerAngle + exitPad;
   const angle = startAngle + (endAngle - startAngle) * ease;
 
-  const armLen = Math.hypot(viewW, viewH) * 1.38;
+  // Single unified closed path: huge forearm -> tapered wrist -> broad palm & thumb
+  // -> 4 long slightly-fanned fingers stretching past the far edge of the screen.
+  const traceHandArm = () => {
+    const thumbBaseX = wristX + 0.28 * u;
+    const thumbTipX = palmMidX + 0.62 * u;
+    const thumbTipY = -1.04 * u;
 
-  const traceArm = () => {
+    // Index finger band
+    const f1t0 = -0.58 * u;
+    const f1b0 = -0.36 * u;
+    const f1Off = -1.1 * fan;
+    // Middle finger band
+    const f2t0 = -0.22 * u;
+    const f2b0 = 0.02 * u;
+    const f2Off = -0.25 * fan;
+    // Ring finger band
+    const f3t0 = 0.16 * u;
+    const f3b0 = 0.38 * u;
+    const f3Off = 0.5 * fan;
+    // Pinky finger band
+    const f4t0 = 0.5 * u;
+    const f4b0 = 0.69 * u;
+    const f4Off = 1.25 * fan;
+
     ctx.beginPath();
-    ctx.moveTo(-40, -68);
-    ctx.bezierCurveTo(armLen * 0.24, -84, armLen * 0.68, -96, armLen, -52);
-    ctx.arc(armLen, 0, 52, -Math.PI * 0.5, Math.PI * 0.5);
-    ctx.bezierCurveTo(armLen * 0.68, 96, armLen * 0.24, 84, -40, 68);
+    // Back (shoulder) end — deeply off-screen behind pivot
+    ctx.moveTo(backX, 0.56 * u);
+    ctx.lineTo(backX, -0.56 * u);
+
+    // Upper forearm edge tapering into the wrist
+    ctx.bezierCurveTo(
+      forearmSwellX * 0.4,
+      -0.55 * u,
+      wristX * 0.78,
+      -0.5 * u,
+      wristX,
+      -0.37 * u
+    );
+
+    // Fleshy thenar curve rising into a natural thumb on the upper (-Y) side of the palm
+    ctx.bezierCurveTo(
+      wristX + 0.14 * u,
+      -0.46 * u,
+      thumbBaseX + 0.08 * u,
+      -0.86 * u,
+      thumbTipX - 0.1 * u,
+      thumbTipY - 0.02 * u
+    );
+    ctx.bezierCurveTo(
+      thumbTipX + 0.14 * u,
+      thumbTipY - 0.06 * u,
+      thumbTipX + 0.2 * u,
+      thumbTipY + 0.18 * u,
+      thumbTipX + 0.04 * u,
+      thumbTipY + 0.26 * u
+    );
+    // Thumb-index web saddle
+    ctx.bezierCurveTo(
+      palmMidX + 0.34 * u,
+      -0.66 * u,
+      palmMidX + 0.18 * u,
+      -0.57 * u,
+      knuckleX - 0.16 * u,
+      f1t0
+    );
+
+    // Finger 1 (Index)
+    ctx.bezierCurveTo(
+      fx1,
+      f1t0 + f1Off * 0.34 - 0.03 * u,
+      fx2,
+      f1t0 + f1Off * 0.72 - 0.03 * u,
+      tipX,
+      f1t0 + f1Off
+    );
+    ctx.lineTo(tipX, f1b0 + f1Off);
+    ctx.bezierCurveTo(
+      fx2,
+      f1b0 + f1Off * 0.72 - 0.03 * u,
+      fx1,
+      f1b0 + f1Off * 0.34 - 0.03 * u,
+      knuckleX,
+      f1b0
+    );
+    // Web 1
+    ctx.bezierCurveTo(knuckleX - 0.1 * u, f1b0, knuckleX - 0.1 * u, f2t0, knuckleX, f2t0);
+
+    // Finger 2 (Middle)
+    ctx.bezierCurveTo(
+      fx1,
+      f2t0 + f2Off * 0.34 - 0.02 * u,
+      fx2,
+      f2t0 + f2Off * 0.72 - 0.02 * u,
+      tipX,
+      f2t0 + f2Off
+    );
+    ctx.lineTo(tipX, f2b0 + f2Off);
+    ctx.bezierCurveTo(
+      fx2,
+      f2b0 + f2Off * 0.72 - 0.02 * u,
+      fx1,
+      f2b0 + f2Off * 0.34 - 0.02 * u,
+      knuckleX,
+      f2b0
+    );
+    // Web 2
+    ctx.bezierCurveTo(knuckleX - 0.08 * u, f2b0, knuckleX - 0.08 * u, f3t0, knuckleX, f3t0);
+
+    // Finger 3 (Ring)
+    ctx.bezierCurveTo(
+      fx1,
+      f3t0 + f3Off * 0.34 - 0.01 * u,
+      fx2,
+      f3t0 + f3Off * 0.72 - 0.01 * u,
+      tipX,
+      f3t0 + f3Off
+    );
+    ctx.lineTo(tipX, f3b0 + f3Off);
+    ctx.bezierCurveTo(
+      fx2,
+      f3b0 + f3Off * 0.72 - 0.01 * u,
+      fx1,
+      f3b0 + f3Off * 0.34 - 0.01 * u,
+      knuckleX,
+      f3b0
+    );
+    // Web 3
+    ctx.bezierCurveTo(
+      knuckleX - 0.14 * u,
+      f3b0,
+      knuckleX - 0.14 * u,
+      f4t0,
+      knuckleX - 0.05 * u,
+      f4t0
+    );
+
+    // Finger 4 (Pinky)
+    ctx.bezierCurveTo(
+      fx1,
+      f4t0 + f4Off * 0.34 + 0.01 * u,
+      fx2,
+      f4t0 + f4Off * 0.72 + 0.01 * u,
+      tipX,
+      f4t0 + f4Off
+    );
+    ctx.lineTo(tipX, f4b0 + f4Off);
+    ctx.bezierCurveTo(
+      fx2,
+      f4b0 + f4Off * 0.72 + 0.01 * u,
+      fx1,
+      f4b0 + f4Off * 0.34 + 0.01 * u,
+      knuckleX - 0.08 * u,
+      f4b0
+    );
+
+    // Lower palm edge tapering cleanly into the wrist
+    ctx.bezierCurveTo(
+      palmMidX + 0.06 * u,
+      0.69 * u,
+      wristX + 0.24 * u,
+      0.52 * u,
+      wristX,
+      0.39 * u
+    );
+
+    // Lower forearm muscular swell back out to the off-screen shoulder end
+    ctx.bezierCurveTo(
+      wristX * 0.78,
+      0.52 * u,
+      forearmSwellX * 0.85,
+      0.64 * u,
+      forearmSwellX * 0.35,
+      0.6 * u
+    );
+    ctx.bezierCurveTo(
+      forearmSwellX * 0.05,
+      0.58 * u,
+      backX * 0.4,
+      0.57 * u,
+      backX,
+      0.56 * u
+    );
     ctx.closePath();
   };
 
@@ -4382,41 +4934,40 @@ export function drawQuoShadowSwipe(
   ctx.translate(pivotX, pivotY);
   ctx.rotate(angle);
 
-  // Soft outer blur like an out-of-focus close-up silhouette right in front of the viewer
+  // Soft outer blur like an out-of-focus close-up hand sweeping right in front of the lens
   const prevFilter = ctx.filter;
   const supportsFilter = typeof prevFilter === 'string';
   if (supportsFilter) {
-    ctx.filter = 'blur(18px)';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-    traceArm();
+    ctx.filter = `blur(${outerBlur.toFixed(1)}px)`;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    traceHandArm();
     ctx.fill();
 
-    // Pure pitch-black solid core with softly blurred rim
-    ctx.filter = 'blur(9px)';
+    // Pitch-black core with softly blurred rim keeping finger separations crisp
+    ctx.filter = `blur(${coreBlur.toFixed(1)}px)`;
     ctx.fillStyle = '#000000';
-    traceArm();
+    traceHandArm();
     ctx.fill();
 
     ctx.filter = 'none';
   }
-  // If browser ignores ctx.filter (older iOS Safari < 17), draw layered soft pure-black silhouette
   if (!supportsFilter) {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
     ctx.save();
-    ctx.scale(1, 1.38);
-    traceArm();
+    ctx.scale(1, 1.18);
+    traceHandArm();
     ctx.fill();
     ctx.restore();
 
     ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
     ctx.save();
-    ctx.scale(1, 1.18);
-    traceArm();
+    ctx.scale(1, 1.09);
+    traceHandArm();
     ctx.fill();
     ctx.restore();
 
     ctx.fillStyle = '#000000';
-    traceArm();
+    traceHandArm();
     ctx.fill();
   }
 

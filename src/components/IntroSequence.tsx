@@ -13,6 +13,30 @@ interface IntroSlide {
 
 const INTRO_SLIDES: IntroSlide[] = [
   {
+    text: 'Thuở sơ khai, đất trời vạn vật chưa có tên.',
+    theme: 'dark',
+  },
+  {
+    text: 'Những câu chuyện chẳng thể nói thành tiếng...',
+    theme: 'dark',
+  },
+  {
+    text: 'Những nỗi niềm chẳng thể diễn đạt thành lời...',
+    theme: 'dark',
+  },
+  {
+    text: 'Qua bao đời, người dân đất Việt dần gây dựng nên **tiếng Việt...**',
+    theme: 'dark',
+  },
+  {
+    text: 'Các nhà truyền giáo mang đến **chữ viết...**',
+    theme: 'dark',
+  },
+  {
+    text: 'Để ngày hôm nay, ta có thể **nói lên những nỗi niềm bằng miệng, nghe những câu chuyện bằng tai, đọc những tác phẩm hay bằng mắt...**',
+    theme: 'dark',
+  },
+  {
     text: '"Truyện Kiều còn, tiếng ta còn, tiếng ta còn, nước ta còn" - **Phạm Quỳnh**',
     theme: 'dark',
   },

@@ -110,7 +110,7 @@ export function saveGameProgress(progress: SavedProgress): void {
 }
 
 export function hydrateTiles(saved: SavedProgress['savedState']): LetterTile[] {
-  if (!saved) return [];
+  if (!saved || !Array.isArray(saved.tiles)) return [];
   return saved.tiles.map((t) => ({
     id: t.id,
     char: t.char,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useAnimationControls, useReducedMotion } from 'motion/react';
-import { ArrowLeft, BookOpen, RotateCcw, Settings } from 'lucide-react';
+import { ArrowLeft, Award, BookOpen, RotateCcw, Settings } from 'lucide-react';
+import { AchievementsModal } from './components/AchievementsModal';
 import { DictionaryBookScreen } from './components/DictionaryBookScreen';
 import { GameCanvas } from './components/GameCanvas';
 import { IntroSequence } from './components/IntroSequence';
@@ -77,6 +78,7 @@ export default function App() {
   const counterControls = useAnimationControls();
   const [currentRoom, setCurrentRoom] = useState<1 | 2 | 3 | 4>(1);
   const [wordListOpen, setWordListOpen] = useState(false);
+  const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [dictBookOpen, setDictBookOpen] = useState(false);
   const [holdProgress, setHoldProgress] = useState(0);
   const holdRafRef = useRef<number | null>(null);
@@ -84,6 +86,11 @@ export default function App() {
   const holdPointerIdRef = useRef<number | null>(null);
   const menuSlideWrapRef = useRef<HTMLDivElement | null>(null);
   const appMenuFeBlurRef = useRef<SVGFEGaussianBlurElement | null>(null);
+  const gameSlideWrapRef = useRef<HTMLDivElement | null>(null);
+  const dictSlideWrapRef = useRef<HTMLDivElement | null>(null);
+  const appDictFeBlurRef = useRef<SVGFEGaussianBlurElement | null>(null);
+  const prevDictBookOpenRef = useRef<boolean>(dictBookOpen);
+  const isFirstDictMountRef = useRef<boolean>(true);
 
   const cancelCounterHold = useCallback(() => {
     if (holdRafRef.current !== null) {
@@ -113,6 +120,7 @@ export default function App() {
       }
     } else {
       setWordListOpen(false);
+      setAchievementsOpen(false);
       cancelCounterHold();
       prevWordCountRef.current = wordCount;
     }
@@ -160,6 +168,58 @@ export default function App() {
       fe.setAttribute('stdDeviation', '0 0');
     };
   }, [screen, menuEnterInstant, prefersReducedMotion, settings.motionBlur]);
+
+  // Optical horizontal motion blur while sliding between Game and Dictionary Book
+  useEffect(() => {
+    if (isFirstDictMountRef.current) {
+      isFirstDictMountRef.current = false;
+      prevDictBookOpenRef.current = dictBookOpen;
+      return;
+    }
+    if (prevDictBookOpenRef.current === dictBookOpen) return;
+    prevDictBookOpenRef.current = dictBookOpen;
+
+    const gameEl = gameSlideWrapRef.current;
+    const dictEl = dictSlideWrapRef.current;
+    const fe = appDictFeBlurRef.current;
+
+    if (prefersReducedMotion || !settings.motionBlur || !gameEl || !dictEl || !fe) {
+      if (gameEl) gameEl.style.filter = '';
+      if (dictEl) dictEl.style.filter = '';
+      if (fe) fe.setAttribute('stdDeviation', '0 0');
+      return;
+    }
+
+    gameEl.style.filter = 'url(#app-dict-slide-blur)';
+    dictEl.style.filter = 'url(#app-dict-slide-blur)';
+
+    const DUR_MS = 480;
+    const start = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const u = Math.min(1, (now - start) / DUR_MS);
+      // Bell-shaped spring velocity curve peaking during fast horizontal translation
+      const envelope = Math.sin(Math.pow(u, 0.48) * Math.PI);
+      const blurX = Math.max(0, 8.5 * envelope);
+      fe.setAttribute('stdDeviation', `${blurX.toFixed(2)} 0`);
+      if (u < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        gameEl.style.filter = '';
+        dictEl.style.filter = '';
+        fe.setAttribute('stdDeviation', '0 0');
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (gameEl) gameEl.style.filter = '';
+      if (dictEl) dictEl.style.filter = '';
+      if (fe) fe.setAttribute('stdDeviation', '0 0');
+    };
+  }, [dictBookOpen, prefersReducedMotion, settings.motionBlur]);
 
   useEffect(() => {
     if (screen !== 'GAME') {
@@ -261,10 +321,13 @@ export default function App() {
   }, [mobileActive]);
 
   useEffect(() => {
-    if (!settingsOpen && !wordListOpen) return;
+    if (!settingsOpen && !wordListOpen && !achievementsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (wordListOpen) {
+        if (achievementsOpen) {
+          soundFX.playModalToggle(false);
+          setAchievementsOpen(false);
+        } else if (wordListOpen) {
           soundFX.playModalToggle(false);
           setWordListOpen(false);
         } else if (settingsOpen) {
@@ -274,7 +337,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, wordListOpen]);
+  }, [settingsOpen, wordListOpen, achievementsOpen]);
 
   const showJoystick =
     mobileActive &&
@@ -282,6 +345,7 @@ export default function App() {
     outcome === 'PLAYING' &&
     !settingsOpen &&
     !wordListOpen &&
+    !achievementsOpen &&
     !dictBookOpen;
   useEffect(() => {
     if (!showJoystick) {
@@ -295,32 +359,39 @@ export default function App() {
 
   const handleSaveProgress = useCallback(
     (snapshot: {
-      currentRoom: 1 | 2 | 3 | 4;
-      tiles: LetterTile[];
-      hasSteeredTa: boolean;
+      currentRoom?: 1 | 2 | 3 | 4;
+      tiles?: LetterTile[];
+      hasSteeredTa?: boolean;
       hasCompletedTac?: boolean;
       hasSeenAc?: boolean;
+      shownDictionaryWords?: string[];
     }) => {
       setSavedProgress((prev) => {
-        const nextUnlocked = Math.max(prev.unlockedLevel, snapshot.currentRoom) as 1 | 2 | 3 | 4;
-        const next: SavedProgress = {
-          unlockedLevel: nextUnlocked,
-          hasSteeredTa: Boolean(prev.hasSteeredTa || snapshot.hasSteeredTa),
-          achievements: prev.achievements ?? [],
-          achievementRooms: prev.achievementRooms ?? {},
-          discoveredWords: prev.discoveredWords ?? [],
-          shownDictionaryWords: (snapshot as any).shownDictionaryWords ?? prev.shownDictionaryWords ?? [],
-          savedState: {
-            currentRoom: snapshot.currentRoom,
-            hasCompletedTac: Boolean(snapshot.hasCompletedTac),
-            hasSeenAc: Boolean(snapshot.hasSeenAc),
-            tiles: snapshot.tiles.map((t) => ({
+        const room = snapshot.currentRoom ?? prev.savedState?.currentRoom ?? prev.unlockedLevel ?? 1;
+        const nextUnlocked = Math.max(prev.unlockedLevel, room) as 1 | 2 | 3 | 4;
+        const savedTiles = Array.isArray(snapshot.tiles)
+          ? snapshot.tiles.map((t) => ({
               id: t.id,
               char: t.char,
               x: t.x,
               y: t.y,
               seed: t.seed,
-            })),
+            }))
+          : (prev.savedState?.tiles ?? []);
+
+        const next: SavedProgress = {
+          unlockedLevel: nextUnlocked,
+          hasSteeredTa: Boolean(prev.hasSteeredTa || snapshot.hasSteeredTa),
+          hasShownTaIntro: prev.hasShownTaIntro,
+          achievements: prev.achievements ?? [],
+          achievementRooms: prev.achievementRooms ?? {},
+          discoveredWords: prev.discoveredWords ?? [],
+          shownDictionaryWords: snapshot.shownDictionaryWords ?? prev.shownDictionaryWords ?? [],
+          savedState: {
+            currentRoom: room,
+            hasCompletedTac: Boolean(snapshot.hasCompletedTac ?? prev.savedState?.hasCompletedTac),
+            hasSeenAc: Boolean(snapshot.hasSeenAc ?? prev.savedState?.hasSeenAc),
+            tiles: savedTiles,
           },
         };
         saveGameProgress(next);
@@ -329,6 +400,19 @@ export default function App() {
     },
     []
   );
+
+  const handleMarkDictionaryWordShown = useCallback((word: string) => {
+    setSavedProgress((prev) => {
+      const existing = prev.shownDictionaryWords ?? [];
+      if (existing.includes(word)) return prev;
+      const next: SavedProgress = {
+        ...prev,
+        shownDictionaryWords: [...existing, word],
+      };
+      saveGameProgress(next);
+      return next;
+    });
+  }, []);
 
   const handleUnlockAchievement = useCallback((title: string, room: 1 | 2 | 3 | 4) => {
     setSavedProgress((prev) => {
@@ -342,6 +426,7 @@ export default function App() {
           [title]: room,
         },
         discoveredWords: prev.discoveredWords ?? [],
+        shownDictionaryWords: prev.shownDictionaryWords ?? [],
       };
       saveGameProgress(next);
       return next;
@@ -358,6 +443,7 @@ export default function App() {
       const next: SavedProgress = {
         ...prev,
         discoveredWords: [...existing, ...added],
+        shownDictionaryWords: prev.shownDictionaryWords ?? [],
       };
       saveGameProgress(next);
       return next;
@@ -376,6 +462,7 @@ export default function App() {
         achievements: filtered.achievements,
         achievementRooms: filtered.achievementRooms,
         discoveredWords: prev.discoveredWords ?? [],
+        shownDictionaryWords: prev.shownDictionaryWords ?? [],
       };
       saveGameProgress(next);
       return next;
@@ -397,13 +484,15 @@ export default function App() {
 
       if (safeMode === 'restart') {
         const resetTiles = createContinuousWorldTiles();
-        setSavedProgress(() => {
+        setSavedProgress((prev) => {
           const fresh: SavedProgress = {
             unlockedLevel: 1,
             hasSteeredTa: false,
+            hasShownTaIntro: prev.hasShownTaIntro,
             achievements: [],
             achievementRooms: {},
             discoveredWords: [],
+            shownDictionaryWords: prev.shownDictionaryWords ?? [],
             savedState: {
               currentRoom: 1,
               hasCompletedTac: false,
@@ -453,9 +542,11 @@ export default function App() {
           const next: SavedProgress = {
             unlockedLevel: prev.unlockedLevel,
             hasSteeredTa: prev.hasSteeredTa,
+            hasShownTaIntro: prev.hasShownTaIntro,
             achievements: filtered.achievements,
             achievementRooms: filtered.achievementRooms,
             discoveredWords: prev.discoveredWords ?? [],
+            shownDictionaryWords: prev.shownDictionaryWords ?? [],
             savedState: {
               currentRoom: targetRoom,
               hasCompletedTac: targetRoom >= 3,
@@ -566,6 +657,7 @@ export default function App() {
       >
       {/* Game View slides left when Dictionary Book opens from the right wall */}
       <motion.div
+        ref={gameSlideWrapRef}
         initial={false}
         animate={{ x: dictBookOpen ? '-100%' : '0%' }}
         transition={{ type: 'spring', stiffness: 280, damping: 32, mass: 0.9 }}
@@ -606,11 +698,31 @@ export default function App() {
               <RotateCcw className="w-5 h-5" />
             </span>
           </SketchButton>
+
+          <SketchButton
+            variant="secondary"
+            seed={42}
+            shadowOffset={3}
+            onClick={() => {
+              soundFX.playModalToggle(true);
+              setAchievementsOpen(true);
+            }}
+            ariaLabel="xem thành tựu"
+            title="thành tựu"
+            className="w-11 h-11 flex items-center justify-center"
+          >
+            <span
+              style={{ transform: `rotate(${-gearWobble * 0.5}deg)` }}
+              className="inline-flex"
+            >
+              <Award className="w-5 h-5" />
+            </span>
+          </SketchButton>
         </div>
 
         <GameCanvas
           isActive={screen === 'GAME'}
-          isPaused={settingsOpen || wordListOpen || dictBookOpen}
+          isPaused={settingsOpen || wordListOpen || achievementsOpen || dictBookOpen}
           startRequest={startRequest}
           savedProgress={savedProgress}
           outcome={outcome}
@@ -620,6 +732,11 @@ export default function App() {
           onResetRoomAchievements={handleResetRoomAchievements}
           onDiscoverWords={handleDiscoverWords}
           onRoomChange={setCurrentRoom}
+          onMarkDictionaryWordShown={handleMarkDictionaryWordShown}
+          onOpenAchievements={() => {
+            soundFX.playModalToggle(true);
+            setAchievementsOpen(true);
+          }}
           saveTriggerRef={saveTriggerRef}
           replayTriggerRef={replayTriggerRef}
           slowerSpeed={settings.slowerSpeed}
@@ -629,20 +746,25 @@ export default function App() {
         />
 
         {/* Hand-drawn bookmark tab sticking out from the right wall edge at bottom-right */}
-        {screen === 'GAME' && !dictBookOpen && (
+        {screen === 'GAME' && (
           <motion.button
             type="button"
             onClick={() => {
+              if (dictBookOpen) return;
               soundFX.playModalToggle(true);
               setDictBookOpen(true);
             }}
+            tabIndex={dictBookOpen ? -1 : 0}
+            aria-hidden={dictBookOpen}
             aria-label="mở quyển từ điển"
             title="mở từ điển"
             initial={false}
-            whileHover={{ x: -6 }}
-            whileTap={{ x: -2, scale: 0.98 }}
+            whileHover={dictBookOpen ? undefined : { x: -6 }}
+            whileTap={dictBookOpen ? undefined : { x: -2, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-            className="absolute right-[-28px] bottom-[10px] sm:bottom-[14px] z-20 cursor-pointer focus:outline-none group"
+            className={`absolute right-[-28px] bottom-[10px] sm:bottom-[14px] z-20 focus:outline-none group ${
+              dictBookOpen ? 'pointer-events-none opacity-30' : 'cursor-pointer'
+            }`}
           >
             <div className="relative flex items-center h-[36px] sm:h-[40px] pl-6 pr-8 sm:pl-7 sm:pr-10 text-[#fffef8]">
               <svg
@@ -678,6 +800,7 @@ export default function App() {
 
       {/* Right-side Dictionary Book Screen sliding in from the right edge */}
       <motion.div
+        ref={dictSlideWrapRef}
         initial={false}
         animate={{ x: dictBookOpen ? '0%' : '100%' }}
         transition={{ type: 'spring', stiffness: 280, damping: 32, mass: 0.9 }}
@@ -708,6 +831,16 @@ export default function App() {
             height="170%"
           >
             <feGaussianBlur ref={appMenuFeBlurRef} in="SourceGraphic" stdDeviation="0 0" />
+          </filter>
+          <filter
+            id="app-dict-slide-blur"
+            filterUnits="objectBoundingBox"
+            x="-30%"
+            y="-10%"
+            width="160%"
+            height="120%"
+          >
+            <feGaussianBlur ref={appDictFeBlurRef} in="SourceGraphic" stdDeviation="0 0" />
           </filter>
         </defs>
       </svg>
@@ -903,10 +1036,16 @@ export default function App() {
           setWordListOpen(false);
         }}
       />
+
+      <AchievementsModal
+        open={achievementsOpen && screen === 'GAME'}
+        unlockedAch={savedProgress.achievements ?? []}
+        onClose={() => setAchievementsOpen(false)}
+      />
       </div>
 
       {/* Hand-drawn sketch cursor stays outside rotated stage to track real pointer coords */}
-      <SketchCursor />
+      <SketchCursor cursorLag={settings.cursorLag} />
     </div>
   );
 }

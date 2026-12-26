@@ -9,6 +9,7 @@ export interface GameSettings {
   mobileMode: MobileMode;
   paperTheme: PaperTheme;
   showDictionary: boolean;
+  cursorLag: boolean;
 }
 
 const STORAGE_KEY = 'choi-chu-settings-v1';
@@ -21,6 +22,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   mobileMode: 'auto',
   paperTheme: 'newsprint',
   showDictionary: true,
+  cursorLag: true,
 };
 
 export function loadSettings(): GameSettings {
@@ -55,6 +57,8 @@ export function loadSettings(): GameSettings {
         typeof parsed.showDictionary === 'boolean'
           ? parsed.showDictionary
           : DEFAULT_SETTINGS.showDictionary,
+      cursorLag:
+        typeof parsed.cursorLag === 'boolean' ? parsed.cursorLag : DEFAULT_SETTINGS.cursorLag,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
