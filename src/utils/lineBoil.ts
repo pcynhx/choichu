@@ -10,9 +10,26 @@ let intervalId: number | null = null;
 let lastCanvasReadAt = 0;
 const listeners = new Set<(frame: number) => void>();
 
+let reducedMotionInitialized = false;
+
 function syncReducedMotion() {
-  if (typeof window === 'undefined' || !window.matchMedia) return;
-  reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reducedMotionInitialized || typeof window === 'undefined' || !window.matchMedia) return;
+  reducedMotionInitialized = true;
+  const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+  reducedMotion = mq.matches;
+  const onChange = (e: MediaQueryListEvent) => {
+    reducedMotion = e.matches;
+    if (reducedMotion) {
+      clearTimer();
+      currentFrame = 0;
+      notifyAll();
+    }
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', onChange);
+  } else if (typeof mq.addListener === 'function') {
+    mq.addListener(onChange);
+  }
 }
 
 function notifyAll() {
@@ -51,9 +68,9 @@ function startTimer() {
 }
 
 export function isLineBoilEnabled(): boolean {
-  if (typeof window === 'undefined') return false;
-  syncReducedMotion();
-  return boilEnabled && !reducedMotion;
+  if (!boilEnabled || typeof window === 'undefined') return false;
+  if (!reducedMotionInitialized) syncReducedMotion();
+  return !reducedMotion;
 }
 
 export function setLineBoilEnabled(enabled: boolean): void {

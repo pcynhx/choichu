@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft } from 'lucide-react';
 import { drawWithDirectionalBlur } from '../utils/motionBlur';
 import { drawHatchRect, sketchRect } from '../utils/sketchDraw';
+import { getTargetCanvasDpr } from '../utils/theme';
 
 interface LoadingScreenProps {
   onComplete: () => void;
@@ -177,7 +178,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
     const speedScale = (prefersReducedMotion ? 0.22 : 1) * (slowerSpeed ? 0.62 : 1);
     let viewW = Math.max(1, container?.clientWidth || window.innerWidth);
     let viewH = Math.max(1, container?.clientHeight || window.innerHeight);
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = getTargetCanvasDpr();
 
     const computeSize = (w: number, h: number) => {
       const s = Math.max(36, Math.min(50, Math.round(Math.min(w, h) / 14.5)));
@@ -190,7 +191,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
     const applyCanvasSize = () => {
       viewW = Math.max(1, container?.clientWidth || window.innerWidth);
       viewH = Math.max(1, container?.clientHeight || window.innerHeight);
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = getTargetCanvasDpr();
       canvas.width = Math.max(1, Math.floor(viewW * dpr));
       canvas.height = Math.max(1, Math.floor(viewH * dpr));
       canvas.style.width = `${viewW}px`;

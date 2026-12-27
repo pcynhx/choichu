@@ -198,8 +198,12 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       smoothBlur += (rawBlur - smoothBlur) * blurLerp;
 
       const el = cursorRef.current;
-      if (el) {
-        el.style.transform = `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0)`;
+      const cxStr = currentX.toFixed(1);
+      const cyStr = currentY.toFixed(1);
+      if (el && (el.dataset.tx !== cxStr || el.dataset.ty !== cyStr)) {
+        el.dataset.tx = cxStr;
+        el.dataset.ty = cyStr;
+        el.style.transform = `translate3d(${cxStr}px, ${cyStr}px, 0)`;
       }
 
       const pressAngle = pressed ? -6 : 0;
@@ -207,7 +211,13 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       const svg = svgRef.current;
       if (svg) {
         const scale = pressed ? 0.86 : hovering ? 1.12 : 1;
-        svg.style.transform = `rotate(${svgAngle.toFixed(2)}deg) scale(${scale})`;
+        const rotStr = svgAngle.toFixed(1);
+        const scStr = String(scale);
+        if (svg.dataset.rot !== rotStr || svg.dataset.sc !== scStr) {
+          svg.dataset.rot = rotStr;
+          svg.dataset.sc = scStr;
+          svg.style.transform = `rotate(${rotStr}deg) scale(${scStr})`;
+        }
       }
 
       const alignGroup = blurAlignRef.current;
@@ -217,9 +227,9 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
         if (smoothBlur > 0.08 && speed > 1) {
           const velAngleDeg = (Math.atan2(smoothVy, smoothVx) * 180) / Math.PI;
           const localAngleDeg = velAngleDeg - svgAngle;
-          const angleStr = localAngleDeg.toFixed(2);
+          const angleStr = localAngleDeg.toFixed(1);
           alignGroup.setAttribute('transform', `rotate(${angleStr} 14 14)`);
-          unalignGroup.setAttribute('transform', `rotate(${(-localAngleDeg).toFixed(2)} 14 14)`);
+          unalignGroup.setAttribute('transform', `rotate(${(-localAngleDeg).toFixed(1)} 14 14)`);
           feBlur.setAttribute(
             'stdDeviation',
             `${smoothBlur.toFixed(2)} ${(smoothBlur * 0.08).toFixed(2)}`

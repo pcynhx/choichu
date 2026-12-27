@@ -4,14 +4,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   Award,
-  LayoutGrid,
   Lock,
   Play,
   RotateCcw,
   X,
 } from 'lucide-react';
 import { ALL_ACHIEVEMENTS, SavedProgress, StartMode } from '../types/game';
-import { getLineBoilFrame, isLineBoilEnabled } from '../utils/lineBoil';
+import { getLineBoilFrame, isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { drawWithDirectionalBlur, useMotionBlurEnabled } from '../utils/motionBlur';
 import {
   drawBlockChainWordOutline,
@@ -20,6 +19,7 @@ import {
   sketchRect,
 } from '../utils/sketchDraw';
 import { soundFX } from '../utils/sound';
+import { getTargetCanvasDpr, isMobilePerformanceMode } from '../utils/theme';
 import { clientToElementLocal, getStageSize } from '../utils/viewport';
 import {
   getVirtualCursorCoords,
@@ -33,6 +33,8 @@ interface MainMenuProps {
   savedProgress: SavedProgress;
   onPlay: (mode: StartMode) => void;
   onResetGame?: () => void;
+  hardcoreMode?: boolean;
+  onExitHardcore?: () => void;
 }
 
 interface LogoPiece {
@@ -507,7 +509,15 @@ const SketchTileCard: React.FC<SketchTileCardProps> = ({
   );
 };
 
-export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onResetGame }) => {
+export const MainMenu: React.FC<MainMenuProps> = ({
+  savedProgress,
+  onPlay,
+  onResetGame,
+  hardcoreMode = false,
+  onExitHardcore,
+}) => {
+  const hcExitTapsRef = useRef(0);
+  const boilFrame = useLineBoilFrame();
   const boilOn = isLineBoilEnabled();
   const prefersReducedMotion = Boolean(useReducedMotion());
   const motionBlurEnabled = useMotionBlurEnabled();
@@ -617,6 +627,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
   }, []);
 
   useEffect(() => {
+    if (hardcoreMode) {
+      setPlayDropped(false);
+      hcExitTapsRef.current = 0;
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -629,7 +644,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
       const pageEl = page1Ref.current;
       const slotEl = logoSlotRef.current;
       if (!pageEl || !slotEl) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = getTargetCanvasDpr();
       const w = Math.max(1, pageEl.clientWidth);
       const h = Math.max(1, pageEl.clientHeight);
       canvas.width = Math.max(1, Math.floor(w * dpr));
@@ -658,11 +673,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
     if (ro && pageEl) ro.observe(pageEl);
     if (ro && slotEl) ro.observe(slotEl);
 
+    let lastRenderAt = 0;
     const draw = (now: number) => {
+      const minFrameMs = isMobilePerformanceMode() ? 24 : 15;
+      if (lastRenderAt > 0 && now - lastRenderAt < minFrameMs) {
+        animId = requestAnimationFrame(draw);
+        return;
+      }
+      lastRenderAt = now;
       const dt = Math.min(0.04, (now - last) / 1000);
       last = now;
       const timeSec = now / 1000;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = getTargetCanvasDpr();
       if (pageEl) {
         const expW = Math.max(1, Math.floor(pageEl.clientWidth * dpr));
         const expH = Math.max(1, Math.floor(pageEl.clientHeight * dpr));
@@ -1174,7 +1196,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
       ro?.disconnect();
       window.removeEventListener('resize', resize);
     };
-  }, []);
+  }, [hardcoreMode]);
 
   const toLogical = (clientX: number, clientY: number, pointerType?: string) => {
     const canvas = canvasRef.current;
@@ -1404,6 +1426,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
   };
 
   const handlePlayButtonClick = () => {
+    if (hardcoreMode) {
+      soundFX.playModalToggle(true);
+      setMenuPage('levels');
+      return;
+    }
     if (playDropped) return;
 
     c1DropRef.current = { active: true, elapsed: 0, done: false };
@@ -1412,6 +1439,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
     setPlayDropped(true);
     setHintRevealed(true);
     soundFX.playStickerPeel();
+  };
+
+  const handleSecretExitTap = () => {
+    if (!hardcoreMode) return;
+    hcExitTapsRef.current += 1;
+    if (hcExitTapsRef.current >= 5) {
+      hcExitTapsRef.current = 0;
+      soundFX.playHardcoreGlitch(0.8);
+      onExitHardcore?.();
+    }
   };
 
   const dropDistance = Math.max(780, getStageSize().height + 220);
@@ -1435,7 +1472,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
     if (prevMenuPageRef.current === menuPage) return;
     prevMenuPageRef.current = menuPage;
 
-    if (prefersReducedMotion || !motionBlurEnabled || !p1 || !p2 || !fe) {
+    if (prefersReducedMotion || !motionBlurEnabled || isMobilePerformanceMode() || !p1 || !p2 || !fe) {
       if (p1) p1.style.filter = '';
       if (p2) p2.style.filter = '';
       if (fe) fe.setAttribute('stdDeviation', '0 0');
@@ -1477,7 +1514,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
     const alignEl = dropBlurAlignRef.current;
     const unalignEl = dropBlurUnalignRef.current;
     const fe = dropFeBlurRef.current;
-    if (!playDropped || prefersReducedMotion || !motionBlurEnabled || !alignEl || !unalignEl || !fe) {
+    if (!playDropped || prefersReducedMotion || !motionBlurEnabled || isMobilePerformanceMode() || !alignEl || !unalignEl || !fe) {
       if (alignEl) {
         alignEl.style.filter = '';
         alignEl.style.transform = '';
@@ -1610,54 +1647,101 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
       >
         <canvas
           ref={canvasRef}
-          className="pointer-events-none absolute inset-0 z-20 w-full h-full block"
+          className={`pointer-events-none absolute inset-0 z-20 w-full h-full block ${
+            hardcoreMode ? 'hidden' : ''
+          }`}
           aria-hidden="true"
         />
 
-        <div
-          ref={logoSlotRef}
-          onPointerMove={handlePointerMove}
-          onPointerLeave={handlePointerLeave}
-          onPointerDown={handlePointerDown}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onContextMenu={(e) => e.preventDefault()}
-          className="relative z-10 flex-1 w-full max-w-[960px] min-h-0 max-h-[320px] flex items-center justify-center touch-none"
-        />
+        {hardcoreMode ? (
+          <div className="relative z-10 flex-1 w-full max-w-[960px] min-h-0 max-h-[320px] flex items-center justify-center px-4">
+            <h1
+              className="font-oi text-center text-[52px] sm:text-[84px] md:text-[106px] leading-[1.06] text-[#f6f1f1] tracking-wider select-none"
+              style={{
+                textShadow: boilOn
+                  ? boilFrame === 1
+                    ? '1.5px 6px 0 #8f0c18'
+                    : boilFrame === 2
+                      ? '-1.5px 5px 0 #8f0c18'
+                      : '0 6px 0 #8f0c18'
+                  : '0 6px 0 #8f0c18',
+              }}
+            >
+              <span className="text-[#ff2334] inline-block whitespace-nowrap">
+                {(['C', 'H', 'Ơ', 'I'] as const).map((ch, idx) => {
+                  const p = (boilFrame + idx) % 3;
+                  const tf = !boilOn
+                    ? undefined
+                    : p === 1
+                      ? 'rotate(-1.7deg) scale(1.015)'
+                      : p === 2
+                        ? 'rotate(1.6deg) scale(0.988)'
+                        : 'rotate(-0.4deg) scale(1.004)';
+                  return (
+                    <span
+                      key={idx}
+                      className="inline-block origin-center"
+                      style={{ transform: tf }}
+                    >
+                      {ch}
+                    </span>
+                  );
+                })}
+              </span>{' '}
+              <span className="inline-block whitespace-nowrap">
+                {(['C', 'H', 'Ữ'] as const).map((ch, idx) => {
+                  const p = (boilFrame + idx + 1) % 3;
+                  const tf = !boilOn
+                    ? undefined
+                    : p === 1
+                      ? 'rotate(1.6deg) scale(0.988)'
+                      : p === 2
+                        ? 'rotate(-1.6deg) scale(1.014)'
+                        : 'rotate(0.45deg) scale(1.002)';
+                  return (
+                    <span
+                      key={idx}
+                      role={ch === 'Ữ' ? 'presentation' : undefined}
+                      onClick={ch === 'Ữ' ? handleSecretExitTap : undefined}
+                      className="inline-block origin-center"
+                      style={{ transform: tf }}
+                    >
+                      {ch}
+                    </span>
+                  );
+                })}
+              </span>
+            </h1>
+          </div>
+        ) : (
+          <div
+            ref={logoSlotRef}
+            onPointerMove={handlePointerMove}
+            onPointerLeave={handlePointerLeave}
+            onPointerDown={handlePointerDown}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onContextMenu={(e) => e.preventDefault()}
+            className="relative z-10 flex-1 w-full max-w-[960px] min-h-0 max-h-[320px] flex items-center justify-center touch-none"
+          />
+        )}
 
         <div className="relative z-10 shrink-0 flex flex-col items-center gap-3 px-4 pb-1">
           <div className="flex items-center justify-center gap-3">
             {hasSavedGame ? (
-              <>
-                <SketchButton
-                  variant="secondary"
-                  seed={111}
-                  shadowOffset={5}
-                  onClick={() => {
-                    soundFX.playDrop(true);
-                    onPlay(savedProgress.savedState ? 'continue' : 'level1');
-                  }}
-                  className="min-w-[156px] sm:min-w-[184px] h-[52px] sm:h-[56px] px-6 sm:px-8 text-xl font-bold whitespace-nowrap"
-                >
-                  <Play className="w-4 h-4 fill-current translate-y-[1px]" />
-                  <span className="leading-none translate-y-[2.5px]">chơi tiếp</span>
-                </SketchButton>
-
-                <SketchButton
-                  variant="secondary"
-                  seed={115}
-                  shadowOffset={5}
-                  ariaLabel="chọn màn"
-                  title="chọn màn"
-                  onClick={() => {
-                    soundFX.playModalToggle(true);
-                    setMenuPage('levels');
-                  }}
-                  className="h-[52px] sm:h-[56px] px-4 text-base font-bold whitespace-nowrap"
-                >
-                  <LayoutGrid className="w-5 h-5 translate-y-[0.5px]" />
-                </SketchButton>
-              </>
+              <SketchButton
+                variant="secondary"
+                seed={111}
+                shadowOffset={5}
+                onClick={() => {
+                  soundFX.playModalToggle(true);
+                  setMenuPage('levels');
+                }}
+                className="min-w-[156px] sm:min-w-[184px] h-[52px] sm:h-[56px] px-6 sm:px-8 text-xl font-bold whitespace-nowrap"
+              >
+                <Play className="w-4 h-4 fill-current translate-y-[1px]" />
+                <span className="leading-none translate-y-[2.5px]">chơi tiếp</span>
+              </SketchButton>
             ) : (
               <div className="relative min-w-[156px] sm:min-w-[184px] h-[52px] sm:h-[56px] flex items-center justify-center">
                 <motion.div
@@ -1836,19 +1920,21 @@ export const MainMenu: React.FC<MainMenuProps> = ({ savedProgress, onPlay, onRes
                 <span>{hasSavedGame ? 'chơi tiếp' : 'chơi'}</span>
               </SketchButton>
 
-              <SketchButton
-                variant="secondary"
-                seed={502}
-                shadowOffset={3}
-                onClick={() => {
-                  soundFX.playModalToggle(true);
-                  setShowRestartConfirm(true);
-                }}
-                className="px-4 py-2.5 text-sm sm:text-[15px] font-bold whitespace-nowrap"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>chơi lại từ đầu</span>
-              </SketchButton>
+              {hasSavedGame && (
+                <SketchButton
+                  variant="secondary"
+                  seed={502}
+                  shadowOffset={3}
+                  onClick={() => {
+                    soundFX.playModalToggle(true);
+                    setShowRestartConfirm(true);
+                  }}
+                  className="px-4 py-2.5 text-sm sm:text-[15px] font-bold whitespace-nowrap"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>chơi lại từ đầu</span>
+                </SketchButton>
+              )}
             </div>
             </SketchScrollArea>
           </SketchFrame>

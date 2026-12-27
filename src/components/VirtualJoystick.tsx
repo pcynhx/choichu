@@ -4,6 +4,9 @@ import { clientToElementLocal } from '../utils/viewport';
 
 interface VirtualJoystickProps {
   onChange: (vec: { x: number; y: number }) => void;
+  onRelease?: (vec: { x: number; y: number }) => void;
+  mode?: 'move' | 'aim';
+  ariaLabel?: string;
   size?: number;
 }
 
@@ -20,16 +23,24 @@ const KNOB_RING_PATHS = [
 ];
 
 /**
- * Monochrome hand-drawn virtual joystick for mobile mode steering.
+ * Monochrome hand-drawn virtual joystick for mobile mode steering (and aim/shoot in hardcore split mode).
  */
-export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onChange, size = 124 }) => {
+export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
+  onChange,
+  onRelease,
+  mode = 'move',
+  ariaLabel = 'cần điều khiển di chuyển',
+  size = 124,
+}) => {
   const boilFrame = useLineBoilFrame();
   const baseRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
+  const lastVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
 
   const maxRadius = size * 0.34;
+  const isAim = mode === 'aim';
 
   const updateFromClient = (clientX: number, clientY: number) => {
     const el = baseRef.current;
@@ -44,24 +55,31 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onChange, size
       dx = (dx / dist) * maxRadius;
       dy = (dy / dist) * maxRadius;
     }
-    setKnobOffset({ x: dx, y: dy });
-    onChange({
+    const vec = {
       x: maxRadius > 0 ? dx / maxRadius : 0,
       y: maxRadius > 0 ? dy / maxRadius : 0,
-    });
+    };
+    lastVecRef.current = vec;
+    setKnobOffset({ x: dx, y: dy });
+    onChange(vec);
   };
 
-  const resetStick = () => {
+  const resetStick = (triggerRelease: boolean) => {
+    const finalVec = lastVecRef.current;
     pointerIdRef.current = null;
+    lastVecRef.current = { x: 0, y: 0 };
     setActive(false);
     setKnobOffset({ x: 0, y: 0 });
     onChange({ x: 0, y: 0 });
+    if (triggerRelease && onRelease && Math.hypot(finalVec.x, finalVec.y) > 0.12) {
+      onRelease(finalVec);
+    }
   };
 
   useEffect(() => {
     const handleBlur = () => {
       if (pointerIdRef.current !== null) {
-        resetStick();
+        resetStick(false);
       }
     };
     window.addEventListener('blur', handleBlur);
@@ -77,7 +95,7 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onChange, size
     <div
       ref={baseRef}
       role="application"
-      aria-label="cần điều khiển di chuyển"
+      aria-label={ariaLabel}
       onPointerDown={(e) => {
         e.stopPropagation();
         if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -103,15 +121,15 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onChange, size
         } catch {
           // ignore
         }
-        resetStick();
+        resetStick(true);
       }}
       onPointerCancel={(e) => {
         if (pointerIdRef.current !== e.pointerId) return;
-        resetStick();
+        resetStick(false);
       }}
       onLostPointerCapture={(e) => {
         if (pointerIdRef.current !== e.pointerId) return;
-        resetStick();
+        resetStick(false);
       }}
       style={{ width: size, height: size, touchAction: 'none' }}
       className="fixed bottom-6 left-6 z-30 flex items-center justify-center select-none cursor-grab active:cursor-grabbing"
@@ -124,18 +142,17 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onChange, size
       >
         <path
           d={BASE_RING_PATHS[boilFrame]}
-          fill="rgba(255, 254, 248, 0.78)"
-          stroke="#261810"
-          strokeWidth="2.4"
+          fill={isAim ? 'rgba(42, 6, 10, 0.88)' : 'rgba(255, 254, 248, 0.78)'}
+          stroke={isAim ? '#ff2a3a' : '#261810'}
+          strokeWidth={isAim ? '3' : '2.4'}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="50" cy="50" r="3" fill="rgba(38, 24, 16, 0.25)" />
-        {/* Subtle cardinal direction ticks */}
-        <line x1="50" y1="12" x2="50" y2="18" stroke="rgba(38, 24, 16,0.35)" strokeWidth="2" strokeLinecap="round" />
-        <line x1="50" y1="82" x2="50" y2="88" stroke="rgba(38, 24, 16,0.35)" strokeWidth="2" strokeLinecap="round" />
-        <line x1="12" y1="50" x2="18" y2="50" stroke="rgba(38, 24, 16,0.35)" strokeWidth="2" strokeLinecap="round" />
-        <line x1="82" y1="50" x2="88" y2="50" stroke="rgba(38, 24, 16,0.35)" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="50" cy="50" r="3" fill={isAim ? 'rgba(255, 42, 58, 0.55)' : 'rgba(38, 24, 16, 0.25)'} />
+        <line x1="50" y1="12" x2="50" y2="18" stroke={isAim ? 'rgba(255, 42, 58, 0.75)' : 'rgba(38, 24, 16, 0.35)'} strokeWidth="2" strokeLinecap="round" />
+        <line x1="50" y1="82" x2="50" y2="88" stroke={isAim ? 'rgba(255, 42, 58, 0.75)' : 'rgba(38, 24, 16, 0.35)'} strokeWidth="2" strokeLinecap="round" />
+        <line x1="12" y1="50" x2="18" y2="50" stroke={isAim ? 'rgba(255, 42, 58, 0.75)' : 'rgba(38, 24, 16, 0.35)'} strokeWidth="2" strokeLinecap="round" />
+        <line x1="82" y1="50" x2="88" y2="50" stroke={isAim ? 'rgba(255, 42, 58, 0.75)' : 'rgba(38, 24, 16, 0.35)'} strokeWidth="2" strokeLinecap="round" />
       </svg>
 
       {/* Hand-drawn inner draggable knob */}
@@ -149,16 +166,16 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onChange, size
         className="relative pointer-events-none"
       >
         <svg viewBox="0 0 44 44" aria-hidden="true" className="w-full h-full overflow-visible">
-          <circle cx="24" cy="24.5" r="18" fill="rgba(38, 24, 16, 0.22)" />
+          <circle cx="24" cy="24.5" r="18" fill={isAim ? 'rgba(255, 28, 44, 0.38)' : 'rgba(38, 24, 16, 0.22)'} />
           <path
             d={KNOB_RING_PATHS[boilFrame]}
-            fill={active ? '#261810' : '#fffef8'}
-            stroke="#261810"
+            fill={isAim ? (active ? '#ff2a3a' : '#2a060a') : active ? '#261810' : '#fffef8'}
+            stroke={isAim ? '#ff2a3a' : '#261810'}
             strokeWidth="2.4"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <circle cx="22" cy="22" r="4" fill={active ? '#fffef8' : '#261810'} />
+          <circle cx="22" cy="22" r="4" fill={isAim ? (active ? '#fff2f2' : '#ff2a3a') : active ? '#fffef8' : '#261810'} />
         </svg>
       </div>
     </div>

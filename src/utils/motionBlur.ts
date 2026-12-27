@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isMobilePerformanceMode } from './theme';
 
 /**
  * Real directional optical motion blur utilities for 2D Canvas.
@@ -51,7 +52,7 @@ function ensureBuffers(pxScale: number): boolean {
   }
   if (!rawCanvas || !rawCtx || !blurCanvas || !blurCtx) return false;
 
-  const targetScale = Math.max(0.5, Math.min(3, pxScale));
+  const targetScale = Math.max(0.5, Math.min(1.5, pxScale));
   if (Math.abs(targetScale - cachedScale) > 0.02 || rawCanvas.width === 0) {
     cachedScale = targetScale;
     const w = Math.max(64, Math.round(BUF_LOGICAL_W * targetScale));
@@ -77,6 +78,7 @@ export function drawWithDirectionalBlur(
   const speed = Math.hypot(vx, vy);
   if (
     !motionBlurEnabled ||
+    isMobilePerformanceMode() ||
     blurPx <= 0.12 ||
     speed <= 1 ||
     !ensureBuffers(pxScale) ||

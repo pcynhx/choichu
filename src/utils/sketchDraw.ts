@@ -7,7 +7,13 @@ import {
   TONE_STACK_OFFSET_Y,
 } from '../engine/wordLogic';
 import { getLineBoilFrame, isLineBoilEnabled } from './lineBoil';
-import { subscribePaperTheme } from './theme';
+import {
+  isMobilePerformanceMode,
+  subscribeFontStyle,
+  subscribeHardcoreMode,
+  subscribeMobilePerformanceMode,
+  subscribePaperTheme,
+} from './theme';
 import friedFishPhotoUrl from '../assets/images/fried_fish_photo_1797743712920.jpg';
 
 /** Deterministic PRNG for steady hand-drawn wobble */
@@ -269,35 +275,43 @@ const cachedContinuousWorldFrames: Array<{
   boilOn: boolean;
 } | null> = [null, null, null];
 
-subscribePaperTheme(() => {
+const clearWorldCaches = () => {
   hatchPatternCache.clear();
   cachedContinuousWorldFrames[0] = null;
   cachedContinuousWorldFrames[1] = null;
   cachedContinuousWorldFrames[2] = null;
   blurredCensorCache.clear();
-});
+};
+
+subscribePaperTheme(clearWorldCaches);
+subscribeFontStyle(clearWorldCaches);
+subscribeHardcoreMode(clearWorldCaches);
+subscribeMobilePerformanceMode(clearWorldCaches);
 
 export function drawStaticContinuousWorld(
   ctx: CanvasRenderingContext2D,
   cfg: WorldConfig,
-  dpr: number
+  dpr: number,
+  viewRect?: { left: number; top: number; width: number; height: number }
 ) {
-  const boilOn = isLineBoilEnabled();
-  const boilFrame = getLineBoilFrame();
+  const mobilePerf = isMobilePerformanceMode();
+  const boilOn = isLineBoilEnabled() && !mobilePerf;
+  const boilFrame = mobilePerf ? 0 : getLineBoilFrame();
+  const cacheDpr = mobilePerf ? 1 : Math.min(dpr, 1.5);
   let cachedContinuousWorld = cachedContinuousWorldFrames[boilFrame];
   if (
     !cachedContinuousWorld ||
-    cachedContinuousWorld.dpr !== dpr ||
+    cachedContinuousWorld.dpr !== cacheDpr ||
     cachedContinuousWorld.width !== cfg.worldWidth ||
     cachedContinuousWorld.height !== cfg.worldHeight ||
     cachedContinuousWorld.boilOn !== boilOn
   ) {
     const off = document.createElement('canvas');
-    off.width = Math.round(cfg.worldWidth * dpr);
-    off.height = Math.round(cfg.worldHeight * dpr);
+    off.width = Math.round(cfg.worldWidth * cacheDpr);
+    off.height = Math.round(cfg.worldHeight * cacheDpr);
     const octx = off.getContext('2d');
     if (octx) {
-      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.setTransform(cacheDpr, 0, 0, cacheDpr, 0, 0);
 
       octx.fillStyle = '#fffef8';
       octx.fillRect(0, 0, cfg.worldWidth, cfg.worldHeight);
@@ -555,10 +569,39 @@ export function drawStaticContinuousWorld(
       sketchLine(octx, roomLeft - wallThick, r4OuterBot, roomRight + wallThick, r4OuterBot, 363, 0.9);
     }
 
-    cachedContinuousWorld = { canvas: off, dpr, width: cfg.worldWidth, height: cfg.worldHeight, boilOn };
+    cachedContinuousWorld = {
+      canvas: off,
+      dpr: cacheDpr,
+      width: cfg.worldWidth,
+      height: cfg.worldHeight,
+      boilOn,
+    };
     cachedContinuousWorldFrames[boilFrame] = cachedContinuousWorld;
   }
 
+  if (viewRect) {
+    const sx = Math.max(0, Math.floor(viewRect.left));
+    const sy = Math.max(0, Math.floor(viewRect.top));
+    const ex = Math.min(cfg.worldWidth, Math.ceil(viewRect.left + viewRect.width));
+    const ey = Math.min(cfg.worldHeight, Math.ceil(viewRect.top + viewRect.height));
+    const sw = ex - sx;
+    const sh = ey - sy;
+    if (sw > 0 && sh > 0) {
+      const cDpr = cachedContinuousWorld.dpr;
+      ctx.drawImage(
+        cachedContinuousWorld.canvas,
+        sx * cDpr,
+        sy * cDpr,
+        sw * cDpr,
+        sh * cDpr,
+        sx,
+        sy,
+        sw,
+        sh
+      );
+      return;
+    }
+  }
   ctx.drawImage(cachedContinuousWorld.canvas, 0, 0, cfg.worldWidth, cfg.worldHeight);
 }
 
@@ -636,6 +679,65 @@ function drawPassageDoorAtY(
   ctx.restore();
 }
 
+function drawPassageWall25DAtY(
+  ctx: CanvasRenderingContext2D,
+  roomTop: number,
+  passageLeft: number,
+  passageRight: number,
+  openAnim: number,
+  seedOffset: number
+) {
+  const wallThick = 14;
+  const wallFaceH = 26;
+  const topY = roomTop - wallFaceH - wallThick;
+  const faceY = roomTop - wallFaceH;
+  const closedFrac = Math.max(0, Math.min(1, 1 - openAnim));
+  if (closedFrac <= 0.01) return;
+
+  ctx.save();
+
+  const drawWallSegment = (x: number, w: number, isFull: boolean, seedBase: number, innerEdgeX?: number) => {
+    if (w < 1.5) return;
+
+    // Grounded floor cast shadow right under the extruded 2.5D front face
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.11)';
+    ctx.fillRect(x, roomTop, w, 7);
+
+    // Top horizontal cap (matches Room 2 static top wall cap: alpha 0.22)
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(x, topY, w, wallThick);
+    drawHatchRect(ctx, x, topY, w, wallThick, 7, seedBase + 11, 'rgba(38, 24, 16, 0.22)');
+
+    // Front vertical 2.5D face (matches Room 2 static front wall face: alpha 0.42)
+    ctx.fillStyle = '#fffef8';
+    ctx.fillRect(x, faceY, w, wallFaceH);
+    drawHatchRect(ctx, x, faceY, w, wallFaceH, 7, seedBase + 17, 'rgba(38, 24, 16, 0.42)');
+
+    // Hand-drawn ink outlines matching static room walls
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 2.2;
+    sketchLine(ctx, x, topY, x + w, topY, seedBase + 31, 0.9);
+    sketchLine(ctx, x, faceY, x + w, faceY, seedBase + 32, 0.9);
+    sketchLine(ctx, x, roomTop, x + w, roomTop, seedBase + 33, 0.9);
+
+    if (!isFull && innerEdgeX !== undefined) {
+      sketchLine(ctx, innerEdgeX, topY, innerEdgeX, roomTop, seedBase + 34, 0.8);
+    }
+  };
+
+  if (closedFrac >= 0.985) {
+    drawWallSegment(passageLeft, passageRight - passageLeft, true, 610 + seedOffset);
+    ctx.restore();
+    return;
+  }
+
+  const halfSpan = (passageRight - passageLeft) / 2;
+  const wingW = halfSpan * closedFrac;
+  drawWallSegment(passageLeft, wingW, false, 620 + seedOffset, passageLeft + wingW);
+  drawWallSegment(passageRight - wingW, wingW, false, 640 + seedOffset, passageRight - wingW);
+  ctx.restore();
+}
+
 export function drawRoomRimsAndPassage(
   ctx: CanvasRenderingContext2D,
   cfg: WorldConfig,
@@ -646,9 +748,13 @@ export function drawRoomRimsAndPassage(
   door1Locked = false,
   door2Locked = false,
   door3Anim = 0,
-  door3Locked = false
+  door3Locked = false,
+  room1ExitAnim = 1
 ) {
   drawPassageDoorAtY(ctx, cfg.room1Bottom, cfg.passageLeft, cfg.passageRight, door1Anim, 0, door1Locked);
+  if (room1ExitAnim < 0.99) {
+    drawPassageWall25DAtY(ctx, cfg.room2Top, cfg.passageLeft, cfg.passageRight, room1ExitAnim, 300);
+  }
   drawPassageDoorAtY(ctx, cfg.room2Bottom, cfg.passageLeft, cfg.passageRight, door2Anim, 100, door2Locked);
   drawPassageDoorAtY(ctx, cfg.room3Bottom, cfg.passageLeft, cfg.passageRight, door3Anim, 200, door3Locked);
 }
@@ -1534,7 +1640,7 @@ function setRichRunFont(
   isNum = false
 ) {
   if (isNum) {
-    ctx.font = `${bold ? 700 : 600} ${fontSize}px "Gluten", "Mynerve", cursive`;
+    ctx.font = `400 ${fontSize}px "Mansalva", "Mynerve", cursive`;
   } else {
     ctx.font = bold
       ? `400 ${fontSize}px "Mansalva", "Mynerve", cursive`
@@ -2293,7 +2399,7 @@ export function drawRewindOverlay(
   ctx.lineTo(ax - Math.cos(tangentAngle + 0.55) * 7, ay - Math.sin(tangentAngle + 0.55) * 7);
   ctx.stroke();
 
-  // "5s" inside the rewind circle (Gluten for digit "5")
+  // "5s" inside the rewind circle (Mansalva for digit "5")
   ctx.fillStyle = '#261810';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -2303,7 +2409,7 @@ export function drawRewindOverlay(
     cx,
     cy + 1,
     '700 15px "Mynerve", cursive',
-    '700 15px "Gluten", "Mynerve", cursive',
+    '400 15px "Mansalva", "Mynerve", cursive',
     'center'
   );
 
@@ -2563,7 +2669,7 @@ export function drawTuPlayingCards(
     const isRedSuit = c.suit === '♥' || c.suit === '♦';
     ctx.fillStyle = isRedSuit ? '#b91c1c' : '#261810';
     ctx.font = /^[0-9]+$/.test(c.rank)
-      ? '700 11px "Gluten", "Mynerve", cursive'
+      ? '400 11px "Mansalva", "Mynerve", cursive'
       : '700 11px "Mynerve", cursive';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
@@ -2790,7 +2896,7 @@ export function drawQuatShoutBubbles(
     const censorWord = 'CỨT';
     const startY = -((lines.length - 1) * lineH) / 2 + 1;
     const baseShoutFont = '400 15.5px "Mansalva", "Mynerve", cursive';
-    const numShoutFont = '600 15.5px "Gluten", "Mynerve", cursive';
+    const numShoutFont = '400 15.5px "Mansalva", "Mynerve", cursive';
     lines.forEach((line, li) => {
       const ly = startY + li * lineH;
       const idx = line.indexOf(censorWord);
@@ -3492,7 +3598,8 @@ export function drawPagedDialogueBubble(
   hoveredArrow: 'prev' | 'next' | null,
   time = 0,
   allowNextOnLast = false,
-  minTopY = 12
+  minTopY = 12,
+  customFont?: string
 ): { prevRect: HintChoiceRect; nextRect: HintChoiceRect } | null {
   if (tiles.length === 0 || popProgress <= 0.01) return null;
 
@@ -3505,15 +3612,44 @@ export function drawPagedDialogueBubble(
   const bottomY = minY - 14 + gentleBob;
 
   ctx.save();
-  const dialogueRuns = parseBoldRuns(text);
-  const textW = measureRichLine(ctx, dialogueRuns, 16.5);
-
   const arrowW = 28;
   const arrowH = 26;
   const sideGap = 10;
   const padX = 12;
+  const maxTextW = Math.min(460, cfg.worldWidth - 140);
+  const useCustom = Boolean(customFont);
+  const fontSize = useCustom ? 19 : 16.5;
+  const lineH = useCustom ? 26 : 22;
+
+  let wrappedCustomLines: string[] = [];
+  let dialogueRuns: RichTextRun[] = [];
+  let wrappedRichLines: RichTextRun[][] = [];
+  let textW = 0;
+
+  if (useCustom && customFont) {
+    ctx.font = `400 ${fontSize}px ${customFont}`;
+    const words = text.split(' ');
+    let cur = '';
+    for (const w of words) {
+      const cand = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(cand).width <= maxTextW || !cur) {
+        cur = cand;
+      } else {
+        wrappedCustomLines.push(cur);
+        cur = w;
+      }
+    }
+    if (cur) wrappedCustomLines.push(cur);
+    textW = Math.max(...wrappedCustomLines.map((l) => ctx.measureText(l).width));
+  } else {
+    dialogueRuns = parseBoldRuns(text);
+    wrappedRichLines = wrapRichRuns(ctx, dialogueRuns, fontSize, maxTextW);
+    textW = Math.max(...wrappedRichLines.map((l) => measureRichLine(ctx, l, fontSize)));
+  }
+
+  const lineCount = useCustom ? wrappedCustomLines.length : wrappedRichLines.length;
   const bw = Math.max(210, padX * 2 + arrowW * 2 + sideGap * 2 + textW);
-  const bh = 46;
+  const bh = Math.max(46, lineCount * lineH + (lineCount > 1 ? 22 : 24));
 
   const clampedCx = Math.max(bw / 2 + 14, Math.min(cfg.worldWidth - bw / 2 - 14, cx));
   const bx = clampedCx - bw / 2;
@@ -3556,7 +3692,7 @@ export function drawPagedDialogueBubble(
   sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, dlgSeed + 5, 0.7, false);
   sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, dlgSeed + 6, 0.7, false);
 
-  // Previous / Next clickable arrow buttons flanking the single-line text
+  // Previous / Next clickable arrow buttons flanking the text
   const arrowY = by + (bh - arrowH) / 2;
   const prevRect: HintChoiceRect = { x: bx + padX, y: arrowY, w: arrowW, h: arrowH };
   const nextRect: HintChoiceRect = { x: bx + bw - padX - arrowW, y: arrowY, w: arrowW, h: arrowH };
@@ -3601,12 +3737,178 @@ export function drawPagedDialogueBubble(
   drawArrowBtn(prevRect, 'prev', canPrev, hoveredArrow === 'prev', dlgSeed + 41);
   drawArrowBtn(nextRect, 'next', canNext, hoveredArrow === 'next', dlgSeed + 51);
 
-  // Single-line dialogue text centered between the two arrows
+  // Dialogue text centered between the two arrows
   ctx.fillStyle = '#261810';
-  drawRichLineCentered(ctx, dialogueRuns, bx + bw / 2, by + bh / 2 + 1.5, 16.5);
+  const startY = by + bh / 2 - ((lineCount - 1) * lineH) / 2 + 1;
+  if (useCustom && customFont) {
+    ctx.font = `400 ${fontSize}px ${customFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < wrappedCustomLines.length; i++) {
+      ctx.fillText(wrappedCustomLines[i], bx + bw / 2, startY + i * lineH);
+    }
+  } else {
+    for (let i = 0; i < wrappedRichLines.length; i++) {
+      drawRichLineCentered(ctx, wrappedRichLines[i], bx + bw / 2, startY + i * lineH, fontSize);
+    }
+  }
 
   ctx.restore();
   return { prevRect, nextRect };
+}
+
+export function drawChoiceDialogueBubble(
+  ctx: CanvasRenderingContext2D,
+  tiles: LetterTile[],
+  cfg: WorldConfig,
+  text: string,
+  popProgress: number,
+  hoveredControl: 'prev' | 'yes' | 'no' | null,
+  time = 0,
+  minTopY = 12
+): { prevRect: HintChoiceRect; yesRect: HintChoiceRect; noRect: HintChoiceRect } | null {
+  if (tiles.length === 0 || popProgress <= 0.01) return null;
+
+  const minX = Math.min(...tiles.map((t) => t.vx));
+  const maxX = Math.max(...tiles.map((t) => t.vx)) + cfg.tileSize;
+  const minY = Math.min(...tiles.map((t) => t.vy - t.z));
+
+  const cx = (minX + maxX) / 2;
+  const gentleBob = Math.sin(time * 2.6) * 1.8;
+  const bottomY = minY - 14 + gentleBob;
+
+  ctx.save();
+  const runs = parseBoldRuns(text);
+  const wrappedLines = wrapRichRuns(ctx, runs, 16.5, 340);
+  const textW = Math.max(...wrappedLines.map((l) => measureRichLine(ctx, l, 16.5)));
+  const lineH = 22;
+
+  const arrowW = 28;
+  const arrowH = 26;
+  const padX = 12;
+  const sideGap = 10;
+  const bw = Math.max(260, padX * 2 + arrowW + sideGap + textW + sideGap);
+  const btnW = 78;
+  const btnH = 28;
+  const btnGap = 16;
+  const topPad = 14;
+  const textBlockH = wrappedLines.length * lineH;
+  const bh = topPad + textBlockH + 10 + btnH + 12;
+
+  const clampedCx = Math.max(bw / 2 + 14, Math.min(cfg.worldWidth - bw / 2 - 14, cx));
+  const bx = clampedCx - bw / 2;
+  const desiredBy = Math.max(minTopY, bottomY - bh - 12);
+  const by = resolveBubbleY(bx, desiredBy, bw, bh, minTopY);
+
+  const scale = 0.78 + 0.22 * popProgress;
+  ctx.globalAlpha = Math.min(1, popProgress * 1.25);
+  ctx.translate(clampedCx, by + bh);
+  ctx.scale(scale, scale);
+  ctx.translate(-clampedCx, -(by + bh));
+
+  const dlgSeed = Math.round(tiles[0].seed + bw + 419);
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
+  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, dlgSeed + 1, 0.9);
+  ctx.fill();
+
+  ctx.fillStyle = '#fffef8';
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
+  ctx.fill();
+
+  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
+  ctx.beginPath();
+  ctx.moveTo(tailX - 7, by + bh - 1);
+  ctx.lineTo(cx, by + bh + 11);
+  ctx.lineTo(tailX + 7, by + bh - 1);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2.1;
+  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
+  ctx.stroke();
+
+  ctx.fillStyle = '#fffef8';
+  ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
+  ctx.strokeStyle = '#261810';
+  sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, dlgSeed + 5, 0.7, false);
+  sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, dlgSeed + 6, 0.7, false);
+
+  // Back arrow button on left
+  const prevRect: HintChoiceRect = {
+    x: bx + padX,
+    y: by + topPad + (textBlockH - arrowH) / 2,
+    w: arrowW,
+    h: arrowH,
+  };
+  {
+    const hovered = hoveredControl === 'prev';
+    const lift = hovered ? -1.2 : 0;
+    ctx.fillStyle = hovered ? '#261810' : '#fffef8';
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.7;
+    traceSketchRoundRect(ctx, prevRect.x, prevRect.y + lift, prevRect.w, prevRect.h, 7, dlgSeed + 41, 0.95);
+    ctx.fill();
+    ctx.stroke();
+
+    const acx = prevRect.x + prevRect.w / 2;
+    const acy = prevRect.y + lift + prevRect.h / 2;
+    ctx.strokeStyle = hovered ? '#fffef8' : '#261810';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    sketchLine(ctx, acx + 2.5, acy - 5, acx - 3, acy, dlgSeed + 43, 0.55, false);
+    sketchLine(ctx, acx - 3, acy, acx + 2.5, acy + 5, dlgSeed + 44, 0.55, false);
+  }
+
+  // Wrapped question text centered beside back arrow
+  const textBoil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
+  const textShiftY = textBoil === 1 ? -0.5 : textBoil === 2 ? 0.5 : 0;
+  const textAreaCenterX = bx + padX + arrowW + sideGap + (bw - padX * 2 - arrowW - sideGap) / 2;
+  ctx.fillStyle = '#261810';
+  wrappedLines.forEach((lineRuns, li) => {
+    drawRichLineCentered(ctx, lineRuns, textAreaCenterX, by + topPad + li * lineH + lineH * 0.55 + textShiftY, 16.5);
+  });
+
+  // Yes / No sketch buttons
+  const totalBtnsW = btnW * 2 + btnGap;
+  const startBtnX = bx + (bw - totalBtnsW) / 2;
+  const btnY = by + topPad + textBlockH + 10;
+  const yesRect: HintChoiceRect = { x: startBtnX, y: btnY, w: btnW, h: btnH };
+  const noRect: HintChoiceRect = { x: startBtnX + btnW + btnGap, y: btnY, w: btnW, h: btnH };
+
+  const drawBtn = (rect: HintChoiceRect, label: string, active: boolean, isPrimary: boolean, bSeed: number) => {
+    const lift = active ? -1.5 : 0;
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
+    traceSketchRoundRect(ctx, rect.x + 2, rect.y + 2.5, rect.w, rect.h, 6, bSeed + 1, 0.85);
+    ctx.fill();
+
+    ctx.fillStyle = isPrimary
+      ? active
+        ? '#38251a'
+        : '#261810'
+      : active
+        ? '#f6f4e8'
+        : '#fffef8';
+    traceSketchRoundRect(ctx, rect.x, rect.y + lift, rect.w, rect.h, 6, bSeed + 2, 0.95);
+    ctx.fill();
+
+    ctx.strokeStyle = '#261810';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.font = '700 15px "Mynerve", cursive';
+    ctx.fillStyle = isPrimary ? '#fffef8' : '#261810';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, rect.x + rect.w / 2, rect.y + lift + rect.h / 2 + 0.5 + textShiftY * 0.6);
+  };
+
+  drawBtn(yesRect, 'có', hoveredControl === 'yes', true, dlgSeed + 61);
+  drawBtn(noRect, 'không', hoveredControl === 'no', false, dlgSeed + 71);
+
+  ctx.restore();
+  return { prevRect, yesRect, noRect };
 }
 
 export function drawAcDevilHorns(
@@ -3940,9 +4242,11 @@ export function drawCaSacFriedFish(
     const drawW = 136;
     const drawH = drawW * (sprite.height / Math.max(1, sprite.width));
     ctx.save();
-    ctx.shadowColor = 'rgba(38, 24, 16, 0.26)';
-    ctx.shadowBlur = isHovered ? 12 : 6;
-    ctx.shadowOffsetY = isHovered ? 6 : 3;
+    if (!isMobilePerformanceMode()) {
+      ctx.shadowColor = 'rgba(38, 24, 16, 0.26)';
+      ctx.shadowBlur = isHovered ? 12 : 6;
+      ctx.shadowOffsetY = isHovered ? 6 : 3;
+    }
     ctx.drawImage(sprite, -drawW / 2, -drawH / 2 + 2, drawW, drawH);
     ctx.restore();
   } else {
@@ -4936,7 +5240,7 @@ export function drawQuoShadowSwipe(
 
   // Soft outer blur like an out-of-focus close-up hand sweeping right in front of the lens
   const prevFilter = ctx.filter;
-  const supportsFilter = typeof prevFilter === 'string';
+  const supportsFilter = !isMobilePerformanceMode() && typeof prevFilter === 'string';
   if (supportsFilter) {
     ctx.filter = `blur(${outerBlur.toFixed(1)}px)`;
     ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';

@@ -1088,6 +1088,74 @@ class SoundFX {
       });
     });
   }
+
+  public playHardcoreGlitch(intensity = 1) {
+    this.run((ctx, now) => {
+      const k = Math.max(0.25, Math.min(1.5, intensity));
+      // Harsh low sub-drop
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(110 + Math.random() * 45, now);
+      osc.frequency.exponentialRampToValueAtTime(32, now + 0.14);
+      g.gain.setValueAtTime(0.08 * k, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      osc.connect(g);
+      g.connect(this.getOutput(ctx));
+      osc.start(now);
+      osc.stop(now + 0.16);
+
+      // Static crunch burst
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.getNoiseBuffer(ctx);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(600 + Math.random() * 2200, now);
+      bp.Q.setValueAtTime(2.5, now);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.075 * k, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.getOutput(ctx));
+      noise.start(now, Math.random() * 0.15);
+      noise.stop(now + 0.1);
+    });
+  }
+
+  public playHardcoreTextTick() {
+    this.run((ctx, now) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = Math.random() > 0.5 ? 'square' : 'sawtooth';
+      const base = 72 + Math.random() * 95;
+      osc.frequency.setValueAtTime(base, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.52, now + 0.055);
+      g.gain.setValueAtTime(0.045, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      osc.connect(g);
+      g.connect(this.getOutput(ctx));
+      osc.start(now);
+      osc.stop(now + 0.065);
+    });
+  }
+
+  public playSoftPew() {
+    this.run((ctx, now) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(210, now + 0.13);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.095, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(g);
+      g.connect(this.getOutput(ctx));
+      osc.start(now);
+      osc.stop(now + 0.15);
+    });
+  }
 }
 
 export const soundFX = new SoundFX();

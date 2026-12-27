@@ -4,6 +4,7 @@ import { ArrowLeft, Award, BookOpen, RotateCcw, Settings } from 'lucide-react';
 import { AchievementsModal } from './components/AchievementsModal';
 import { DictionaryBookScreen } from './components/DictionaryBookScreen';
 import { GameCanvas } from './components/GameCanvas';
+import { HardcoreTransition } from './components/HardcoreTransition';
 import { IntroSequence } from './components/IntroSequence';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
@@ -39,7 +40,7 @@ import {
   useLineBoilFrame,
 } from './utils/lineBoil';
 import { setMotionBlurEnabled } from './utils/motionBlur';
-import { setPaperTheme } from './utils/theme';
+import { setFontStyle, setHardcoreMode, setMobilePerformanceMode, setPaperTheme } from './utils/theme';
 import { setStageMetrics } from './utils/viewport';
 import { loadSavedProgress, saveGameProgress } from './utils/storage';
 import { soundFX } from './utils/sound';
@@ -80,6 +81,14 @@ export default function App() {
   const [wordListOpen, setWordListOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [dictBookOpen, setDictBookOpen] = useState(false);
+  const [hcTransition, setHcTransition] = useState<{
+    active: boolean;
+    origin: { x: number; y: number } | null;
+  }>({ active: false, origin: null });
+  const [hcSplitActive, setHcSplitActive] = useState(false);
+  const [hcLostPlayer, setHcLostPlayer] = useState(false);
+  const hardcoreShootRef = useRef<((vec: { x: number; y: number }) => void) | null>(null);
+  const hardcoreCycleTileRef = useRef<(() => void) | null>(null);
   const [holdProgress, setHoldProgress] = useState(0);
   const holdRafRef = useRef<number | null>(null);
   const holdStartRef = useRef<number | null>(null);
@@ -134,6 +143,7 @@ export default function App() {
       menuEnterInstant ||
       prefersReducedMotion ||
       !settings.motionBlur ||
+      mobileActive ||
       !el ||
       !fe
     ) {
@@ -167,7 +177,7 @@ export default function App() {
       el.style.filter = '';
       fe.setAttribute('stdDeviation', '0 0');
     };
-  }, [screen, menuEnterInstant, prefersReducedMotion, settings.motionBlur]);
+  }, [screen, menuEnterInstant, prefersReducedMotion, settings.motionBlur, mobileActive]);
 
   // Optical horizontal motion blur while sliding between Game and Dictionary Book
   useEffect(() => {
@@ -183,7 +193,7 @@ export default function App() {
     const dictEl = dictSlideWrapRef.current;
     const fe = appDictFeBlurRef.current;
 
-    if (prefersReducedMotion || !settings.motionBlur || !gameEl || !dictEl || !fe) {
+    if (prefersReducedMotion || !settings.motionBlur || mobileActive || !gameEl || !dictEl || !fe) {
       if (gameEl) gameEl.style.filter = '';
       if (dictEl) dictEl.style.filter = '';
       if (fe) fe.setAttribute('stdDeviation', '0 0');
@@ -219,7 +229,7 @@ export default function App() {
       if (dictEl) dictEl.style.filter = '';
       if (fe) fe.setAttribute('stdDeviation', '0 0');
     };
-  }, [dictBookOpen, prefersReducedMotion, settings.motionBlur]);
+  }, [dictBookOpen, prefersReducedMotion, settings.motionBlur, mobileActive]);
 
   useEffect(() => {
     if (screen !== 'GAME') {
@@ -287,6 +297,8 @@ export default function App() {
     setLineBoilEnabled(settings.frameByFrame);
     setMotionBlurEnabled(settings.motionBlur);
     setPaperTheme(settings.paperTheme);
+    setFontStyle(settings.fontStyle);
+    setHardcoreMode(settings.hardcoreMode);
     soundFX.setVolume(settings.volume);
   }, [settings]);
 
@@ -318,6 +330,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('pref-mobile-mode', mobileActive);
+    setMobilePerformanceMode(mobileActive);
   }, [mobileActive]);
 
   useEffect(() => {
@@ -355,6 +368,35 @@ export default function App() {
 
   const handleJoystickChange = useCallback((vec: { x: number; y: number }) => {
     joystickRef.current = vec;
+  }, []);
+
+  const handleHardcoreJoystickRelease = useCallback((vec: { x: number; y: number }) => {
+    hardcoreShootRef.current?.(vec);
+  }, []);
+
+  const handleTriggerHardcore = useCallback((origin: { x: number; y: number }) => {
+    setHcTransition({ active: true, origin });
+  }, []);
+
+  const handleApplyHardcoreTheme = useCallback(() => {
+    setHardcoreMode(true);
+    setSettings((prev) => (prev.hardcoreMode ? prev : { ...prev, hardcoreMode: true }));
+    setSettingsOpen(false);
+  }, []);
+
+  const handleHardcoreTransitionComplete = useCallback(() => {
+    setHcTransition({ active: false, origin: null });
+  }, []);
+
+  const handleHardcoreFirstTimeLost = useCallback(() => {
+    setSettings((prev) => (prev.hardcoreLostHintShown ? prev : { ...prev, hardcoreLostHintShown: true }));
+  }, []);
+
+  const handleExitHardcore = useCallback(() => {
+    setSettings((prev) => ({ ...prev, hardcoreMode: false }));
+    setHardcoreMode(false);
+    setHcSplitActive(false);
+    setHcLostPlayer(false);
   }, []);
 
   const handleSaveProgress = useCallback(
@@ -492,7 +534,7 @@ export default function App() {
             achievements: [],
             achievementRooms: {},
             discoveredWords: [],
-            shownDictionaryWords: prev.shownDictionaryWords ?? [],
+            shownDictionaryWords: [],
             savedState: {
               currentRoom: 1,
               hasCompletedTac: false,
@@ -567,11 +609,12 @@ export default function App() {
 
       setOutcome('PLAYING');
       setStartRequest((prev) => ({ nonce: prev.nonce + 1, mode: safeMode }));
-      const shouldShowIntro = safeMode === 'level1' || safeMode === 'restart';
+      const shouldShowIntro =
+        !settings.hardcoreMode && (safeMode === 'level1' || safeMode === 'restart');
       setHideGame(true);
       setScreen(shouldShowIntro ? 'INTRO' : 'LOADING');
     },
-    [savedProgress.unlockedLevel, savedProgress.savedState]
+    [savedProgress.unlockedLevel, savedProgress.savedState, settings.hardcoreMode]
   );
 
   const handleResetProgress = useCallback(() => {
@@ -620,11 +663,11 @@ export default function App() {
     setDictBookOpen(false);
     setOutcome('PLAYING');
     const replayedRoom = replayTriggerRef.current?.();
-    if (replayedRoom === 1) {
+    if (replayedRoom === 1 && !settings.hardcoreMode) {
       setHideGame(false);
       setScreen('INTRO');
     }
-  }, []);
+  }, [settings.hardcoreMode]);
 
   const fadeSec = prefersReducedMotion ? 0.2 : 0.75;
   const gearWobble = boilOn ? (boilFrame === 1 ? 6 : boilFrame === 2 ? -6 : -1) : 0;
@@ -689,7 +732,9 @@ export default function App() {
             onClick={handleReplay}
             ariaLabel="đặt lại màn hiện tại"
             title="đặt lại màn hiện tại"
-            className="w-11 h-11 flex items-center justify-center"
+            className={`w-11 h-11 flex items-center justify-center ${
+              settings.hardcoreMode && hcLostPlayer ? 'hardcore-restart-pulse' : ''
+            }`}
           >
             <span
               style={{ transform: `rotate(${gearWobble * 0.85}deg)` }}
@@ -743,10 +788,19 @@ export default function App() {
           showDictionary={settings.showDictionary}
           largerView={mobileActive}
           joystickRef={joystickRef}
+          joystickVisible={showJoystick}
+          hardcoreMode={settings.hardcoreMode}
+          hardcoreLostHintShown={settings.hardcoreLostHintShown}
+          onHardcoreLostPlayer={setHcLostPlayer}
+          onHardcoreFirstTimeLost={handleHardcoreFirstTimeLost}
+          hardcoreSplitActive={hcSplitActive}
+          onHardcoreSplitActiveChange={setHcSplitActive}
+          hardcoreShootRef={hardcoreShootRef}
+          hardcoreCycleTileRef={hardcoreCycleTileRef}
         />
 
         {/* Hand-drawn bookmark tab sticking out from the right wall edge at bottom-right */}
-        {screen === 'GAME' && (
+        {screen === 'GAME' && !(mobileActive && settings.hardcoreMode) && (
           <motion.button
             type="button"
             onClick={() => {
@@ -810,6 +864,7 @@ export default function App() {
         <DictionaryBookScreen
           open={dictBookOpen && screen === 'GAME'}
           discoveredWords={savedProgress.discoveredWords ?? []}
+          hardcoreMode={settings.hardcoreMode}
           onClose={() => setDictBookOpen(false)}
         />
       </motion.div>
@@ -859,6 +914,8 @@ export default function App() {
               savedProgress={savedProgress}
               onPlay={handlePlay}
               onResetGame={handleResetProgress}
+              hardcoreMode={settings.hardcoreMode}
+              onExitHardcore={handleExitHardcore}
             />
           </motion.div>
         )}
@@ -907,12 +964,47 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Virtual joystick in mobile mode while actively playing */}
+      {/* Virtual joystick in mobile mode while actively playing (switches to aim/shoot in hardcore split mode) */}
       {showJoystick && (
         <VirtualJoystick
           onChange={handleJoystickChange}
+          onRelease={settings.hardcoreMode && hcSplitActive ? handleHardcoreJoystickRelease : undefined}
+          mode={settings.hardcoreMode && hcSplitActive ? 'aim' : 'move'}
+          ariaLabel={
+            settings.hardcoreMode && hcSplitActive
+              ? 'ngắm hướng và thả để bắn chữ'
+              : 'cần điều khiển di chuyển'
+          }
           size={124}
         />
+      )}
+
+      {/* Mobile Hardcore temporary split button (and quick tile selector when aiming) */}
+      {showJoystick && settings.hardcoreMode && (
+        <div className="fixed bottom-6 right-6 z-30 flex flex-col items-end gap-2.5 select-none">
+          {hcSplitActive && (
+            <SketchButton
+              variant="secondary"
+              seed={912}
+              shadowOffset={3}
+              onClick={() => hardcoreCycleTileRef.current?.()}
+              ariaLabel="đổi chữ bắn"
+              className="h-10 px-3.5 text-[14px] font-bold whitespace-nowrap"
+            >
+              đổi chữ
+            </SketchButton>
+          )}
+          <SketchButton
+            variant={hcSplitActive ? 'primary' : 'secondary'}
+            seed={918}
+            shadowOffset={4}
+            onClick={() => setHcSplitActive((v) => !v)}
+            ariaLabel={hcSplitActive ? 'hủy tách tạm thời' : 'tách tạm thời'}
+            className="h-12 px-4 text-[15px] font-bold whitespace-nowrap"
+          >
+            {hcSplitActive ? 'hủy tách' : 'tách tạm thời'}
+          </SketchButton>
+        </div>
       )}
 
       {/* Top-right numbers-only counter during Gameplay (hold 3s to view all words in room) */}
@@ -1024,7 +1116,11 @@ export default function App() {
         open={settingsOpen}
         settings={settings}
         onChange={setSettings}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          if (!hcTransition.active) setSettingsOpen(false);
+        }}
+        onTriggerHardcore={handleTriggerHardcore}
+        hardcoreTransitioning={hcTransition.active}
       />
 
       <WordListModal
@@ -1044,8 +1140,28 @@ export default function App() {
       />
       </div>
 
+      {settings.hardcoreMode && (
+        <div
+          aria-hidden="true"
+          className="analog-horror-overlay pointer-events-none fixed inset-0 z-[900] overflow-hidden"
+        >
+          <div className="analog-horror-noise" />
+          <div className="analog-horror-red-glitch-a" />
+          <div className="analog-horror-red-glitch-b" />
+          <div className="analog-horror-tracking" />
+        </div>
+      )}
+
       {/* Hand-drawn sketch cursor stays outside rotated stage to track real pointer coords */}
       <SketchCursor cursorLag={settings.cursorLag} />
+
+      {/* Fullscreen Hardcore activation glitch cutscene */}
+      <HardcoreTransition
+        active={hcTransition.active}
+        origin={hcTransition.origin}
+        onApplyTheme={handleApplyHardcoreTheme}
+        onComplete={handleHardcoreTransitionComplete}
+      />
     </div>
   );
 }

@@ -10,6 +10,7 @@ interface DictionaryBookScreenProps {
   open: boolean;
   discoveredWords: string[];
   onClose: () => void;
+  hardcoreMode?: boolean;
 }
 
 interface DictionaryEntryData {
@@ -37,10 +38,14 @@ interface PageData {
 const TOC_NOTE_TEXT =
   'từ điển này chỉ chứa các từ mà bạn đã hoàn thành và nghĩa được chọn làm hiệu ứng của từ đó...';
 
+const TOC_NOTE_TEXT_HARDCORE =
+  'để thoát, bạn cần phải hoàn thành thành tựu [VUA TIẾNG VIỆT] (hoàn thành tất cả các từ) trong chế độ hard này!';
+
 export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
   open,
   discoveredWords,
   onClose,
+  hardcoreMode = false,
 }) => {
   const boilFrame = useLineBoilFrame();
   const boilOn = isLineBoilEnabled();
@@ -359,8 +364,11 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                 aria-hidden="true"
                 className="pointer-events-none absolute -top-[5px] right-[16%] w-[30px] h-[10px] bg-[#e8e0cf]/90 border border-[#261810]/25 rotate-[6deg] z-10"
               />
-              <div className="-rotate-[1deg] bg-[#f8f3e4] border border-[#261810]/55 shadow-[2px_3px_0_rgba(38,24,16,0.12)] px-3 py-2.5 text-[11px] sm:text-[12px] leading-snug text-[#3d291d]">
-                {TOC_NOTE_TEXT}
+              <div
+                className="dict-note-paper-keep -rotate-[1deg] bg-[#f8f3e4] border border-[#261810]/55 shadow-[2px_3px_0_rgba(38,24,16,0.12)] px-3 py-2.5 text-[11px] sm:text-[12px] leading-snug text-[#111111]"
+                style={{ color: '#111111' }}
+              >
+                {hardcoreMode ? TOC_NOTE_TEXT_HARDCORE : TOC_NOTE_TEXT}
               </div>
             </div>
           </div>

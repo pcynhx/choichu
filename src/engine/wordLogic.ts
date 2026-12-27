@@ -361,6 +361,33 @@ export const RECOGNIZED_WORDS = new Set([
   'túa',
 ]);
 
+function stripSimpleTone(ch: string): string {
+  if (ch === 'á') return 'a';
+  if (ch === 'ớ') return 'ơ';
+  if (ch === 'ú') return 'u';
+  return ch;
+}
+
+const MAGNET_SUBSTRINGS = (() => {
+  const set = new Set<string>();
+  for (const w of RECOGNIZED_WORDS) {
+    set.add(w);
+    const plain = Array.from(w).map(stripSimpleTone).join('');
+    for (let i = 0; i < w.length; i++) {
+      for (let j = i + 2; j <= w.length; j++) {
+        set.add(w.slice(i, j));
+        set.add(plain.slice(i, j));
+      }
+    }
+  }
+  return set;
+})();
+
+export function isMagnetCompatible(text: string): boolean {
+  if (!text) return false;
+  return RECOGNIZED_WORDS.has(text) || MAGNET_SUBSTRINGS.has(text);
+}
+
 function makeWordGroup(text: string, tiles: LetterTile[]): WordGroup {
   return {
     id: tiles.map((t) => t.id).join('+'),
@@ -450,8 +477,8 @@ export function computeWordGroups(
       const prev = remaining.find(
         (cand) =>
           !used.has(cand.id) &&
-          Math.abs(cand.y - head.y) <= 4.5 &&
-          Math.abs(cand.x + cfg.tileStep - head.x) <= 4.5
+          Math.abs(cand.y - head.y) <= 3.5 &&
+          Math.abs(cand.x + cfg.tileStep - head.x) <= 2.2
       );
       if (!prev) break;
       chain.unshift(prev);
@@ -464,8 +491,8 @@ export function computeWordGroups(
       const next = remaining.find(
         (cand) =>
           !used.has(cand.id) &&
-          Math.abs(cand.y - tail.y) <= 4.5 &&
-          Math.abs(cand.x - (tail.x + cfg.tileStep)) <= 4.5
+          Math.abs(cand.y - tail.y) <= 3.5 &&
+          Math.abs(cand.x - (tail.x + cfg.tileStep)) <= 2.2
       );
       if (!next) break;
       chain.push(next);
@@ -473,16 +500,44 @@ export function computeWordGroups(
       tail = next;
     }
 
-    const text = chain
+    const pushChainGroup = (subChain: LetterTile[]) => {
+      const subText = subChain
+        .map((t) => (vowelToneMap.has(t.id) ? applyToneToChar(t.char) : t.char))
+        .join('');
+      const attachedTones: LetterTile[] = [];
+      for (const t of subChain) {
+        const tone = vowelToneMap.get(t.id);
+        if (tone) attachedTones.push(tone);
+      }
+      groups.push(makeWordGroup(subText, [...subChain, ...attachedTones]));
+    };
+
+    const fullText = chain
       .map((t) => (vowelToneMap.has(t.id) ? applyToneToChar(t.char) : t.char))
       .join('');
-    const attachedTones: LetterTile[] = [];
-    for (const t of chain) {
-      const tone = vowelToneMap.get(t.id);
-      if (tone) attachedTones.push(tone);
+
+    // If an unrecognized chain accidentally glued stray tile(s) onto the LEFT of a valid first-person word
+    // (e.g. "qta" or "ata"), keep the first-person word alive so "ta" never silently loses control.
+    let splitIdx = -1;
+    if (!RECOGNIZED_WORDS.has(fullText) && chain.length > 2) {
+      for (let i = 1; i < chain.length; i++) {
+        const suffixText = chain
+          .slice(i)
+          .map((t) => (vowelToneMap.has(t.id) ? applyToneToChar(t.char) : t.char))
+          .join('');
+        if (FIRST_PERSON_PRONOUNS.has(suffixText)) {
+          splitIdx = i;
+          break;
+        }
+      }
     }
 
-    groups.push(makeWordGroup(text, [...chain, ...attachedTones]));
+    if (splitIdx > 0) {
+      pushChainGroup(chain.slice(0, splitIdx));
+      pushChainGroup(chain.slice(splitIdx));
+    } else {
+      pushChainGroup(chain);
+    }
   }
 
   for (const tone of toneTiles) {

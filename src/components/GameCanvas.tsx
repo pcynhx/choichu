@@ -16,6 +16,7 @@ import {
   getTileTopHeight,
   getTileTotalHeight,
   getZoneBounds,
+  isMagnetCompatible,
   isToneChar,
   isVowelForTone,
   TONE_STACK_OFFSET_Y,
@@ -29,6 +30,7 @@ import {
   GameOutcome,
   LetterTile,
   MoveRipple,
+  ROOM_WORDS,
   SavedProgress,
   StartMode,
   TUA_ACHIEVEMENT_ID,
@@ -54,6 +56,7 @@ import {
   drawQuoShadowSwipe,
   drawTuaSacWaterDrops,
   drawTuaSacWaterPools,
+  drawChoiceDialogueBubble,
   drawFatUSacGroup,
   drawFatUSacGroupShadow,
   drawFloorCandy,
@@ -65,7 +68,6 @@ import {
   drawQLetterCaption,
   drawQuatShoutBubbles,
   drawRewindOverlay,
-  drawRoom2GuideSignboard,
   drawRoomRimsAndPassage,
   drawSnapPreview,
   drawSpeechBubble,
@@ -76,7 +78,6 @@ import {
   drawWordAuraAndGlow,
   drawWordOutline,
   FireParticle,
-  getRoom2GuideSignboardRect,
   getWaterDepthAt,
   getWaterPoolMaxDepth,
   HintChoiceRect,
@@ -90,6 +91,12 @@ import {
 import { drawWithDirectionalBlur, isMotionBlurEnabled } from '../utils/motionBlur';
 import { hydrateTiles } from '../utils/storage';
 import { soundFX } from '../utils/sound';
+import {
+  getFontStyle,
+  getTargetCanvasDpr,
+  isMobilePerformanceMode,
+  subscribeMobilePerformanceMode,
+} from '../utils/theme';
 import { clientToElementLocal } from '../utils/viewport';
 import {
   getVirtualCursorCoords,
@@ -106,19 +113,114 @@ const ROOM4_CAMERA_Y = 2112;
 
 const TAC_DIALOGUE_LINES = [
   '*úm ba la xì bùa~ **chiệu hồi tác dả**~!*',
-  '**xin chào!**',
-  'tôi là **tác giả**.',
-  'tôi ở đây để có thể nhắn nhủ bạn một chút...',
-  'cảm ơn...',
-  '**cảm ơn bạn** vì đã chơi trò chơi!',
-  '**chúc bạn chơi vui vẻ!**',
+  'chào bạn.',
+  'tác giả đây!',
+  'nói thật là tôi đang có hơi lo...',
+  'lúc nãy, bạn có thấy rối chỗ nào không? có cần xem hướng dẫn không?',
+  'thế thoai~',
+  'cảm ơn vì đã ghé chơi!',
+  'chúc bạn chơi vui vẻ!',
 ];
+const TAC_GUIDE_CHOICE_STEP = 4;
+const TAC_AFTER_CHOICE_STEP = 5;
 
 const AC_DIALOGUE_LINES = [
   '**muahahaha!!**',
   'giúp ta lấy chữ **"t"** rồi đặt ở phía trước đi~!',
   'ta thưởng **kẹo** cho~!',
 ];
+
+const ROOM1_GATE_DIALOGUE_LINES = [
+  'khoan đã... có phải hơi nhanh rồi không?',
+  'chúng ta không phải nên tìm hiểu thêm sao?',
+  'hay là quay lại tìm thêm các tổ hợp từ khác đi?',
+];
+
+interface SwipeableDictToastProps {
+  item: { entry: WordDictionaryEntry; id: number };
+  onExpand: (item: { entry: WordDictionaryEntry; id: number }) => void;
+  onDismiss: (id: number) => void;
+}
+
+const SwipeableDictToast: React.FC<SwipeableDictToastProps> = ({
+  item,
+  onExpand,
+  onDismiss,
+}) => {
+  const draggedRef = useRef(false);
+
+  return (
+    <motion.div
+      layout
+      drag="x"
+      dragConstraints={{ left: 0, right: 260 }}
+      dragElastic={{ left: 0.08, right: 0.9 }}
+      dragSnapToOrigin
+      initial={{ opacity: 0, scale: 0.86, x: 40, y: 18 }}
+      animate={{ opacity: 1, scale: 1, x: 0, y: 0, rotate: 0 }}
+      exit={{
+        opacity: 0,
+        x: 260,
+        rotate: 5,
+        scale: 0.94,
+        transition: { duration: 0.32, ease: [0.4, 0, 0.9, 0.3] },
+      }}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      onDragStart={() => {
+        draggedRef.current = true;
+      }}
+      onDragEnd={(_, info) => {
+        if (info.offset.x > 64 || info.velocity.x > 360) {
+          onDismiss(item.id);
+        }
+        window.setTimeout(() => {
+          draggedRef.current = false;
+        }, 60);
+      }}
+      onClick={() => {
+        if (draggedRef.current) return;
+        onExpand(item);
+      }}
+      role="button"
+      tabIndex={0}
+      aria-label={`mở rộng giải nghĩa từ ${item.entry.title}`}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onExpand(item);
+        }
+      }}
+      className="pointer-events-auto cursor-grab active:cursor-grabbing touch-pan-y w-[min(170px,calc(100vw-16px))] sm:w-[200px] h-[66px] sm:h-[76px] shrink-0"
+    >
+      <SketchFrame
+        seed={818 + (item.id % 7)}
+        fill="#fffef8"
+        stroke="#261810"
+        strokeWidth={2.0}
+        shadowOffset={3}
+        wobble={0.85}
+        className="w-full h-full px-2 py-1.5 sm:px-2.5 sm:py-2 text-[#261810] flex flex-col overflow-visible"
+      >
+        <div className="flex items-center justify-between gap-1.5 shrink-0">
+          <div className="text-[11.5px] sm:text-[13px] font-bold leading-tight text-[#261810] truncate">
+            {item.entry.title}
+          </div>
+          <BookOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#594030]" strokeWidth={2.2} />
+        </div>
+        <div className="mt-0.5 space-y-0.5 text-[9.5px] sm:text-[11px] leading-tight text-[#312016] overflow-hidden line-clamp-1">
+          {item.entry.meanings.map((m, idx) => (
+            <div key={idx}>{m}</div>
+          ))}
+        </div>
+        {item.entry.note && (
+          <div className="mt-auto pt-0.5 text-[9px] sm:text-[10px] leading-tight text-[#594030] truncate">
+            {item.entry.note}
+          </div>
+        )}
+      </SketchFrame>
+    </motion.div>
+  );
+};
 
 function getInitialCameraForRoomAndTiles(
   room: 1 | 2 | 3 | 4,
@@ -458,6 +560,15 @@ interface GameCanvasProps {
   showDictionary?: boolean;
   largerView?: boolean;
   joystickRef?: React.MutableRefObject<{ x: number; y: number }>;
+  joystickVisible?: boolean;
+  hardcoreMode?: boolean;
+  hardcoreLostHintShown?: boolean;
+  onHardcoreLostPlayer?: (lost: boolean) => void;
+  onHardcoreFirstTimeLost?: () => void;
+  hardcoreSplitActive?: boolean;
+  onHardcoreSplitActiveChange?: (active: boolean) => void;
+  hardcoreShootRef?: React.MutableRefObject<((vec: { x: number; y: number }) => void) | null>;
+  hardcoreCycleTileRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 export const GameCanvas: React.FC<GameCanvasProps> = ({
@@ -479,6 +590,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   showDictionary = true,
   largerView = false,
   joystickRef,
+  joystickVisible = false,
+  hardcoreMode = false,
+  hardcoreLostHintShown = false,
+  onHardcoreLostPlayer,
+  onHardcoreFirstTimeLost,
+  hardcoreSplitActive = false,
+  onHardcoreSplitActiveChange,
+  hardcoreShootRef,
+  hardcoreCycleTileRef,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const camBlurAlignRef = useRef<HTMLDivElement | null>(null);
@@ -494,10 +614,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const [dictToasts, setDictToasts] = useState<{ entry: WordDictionaryEntry; id: number }[]>([]);
   const [expandedDict, setExpandedDict] = useState<{ entry: WordDictionaryEntry; id: number } | null>(null);
   const [guideSignOpen, setGuideSignOpen] = useState(false);
-  const guideSignPressedPointerIdRef = useRef<number | null>(null);
   const guideBackdropPointerIdRef = useRef<number | null>(null);
+  const pendingRoom1GuideRef = useRef(false);
+  const prevGuideSignOpenRef = useRef(false);
   const bannerTimerRef = useRef<number | null>(null);
   const achTimerRef = useRef<number | null>(null);
+  const achDraggedRef = useRef(false);
   const dictTimersRef = useRef<Map<number, number>>(new Map());
   const nextDictIdRef = useRef(1);
   const onSaveProgressRef = useRef(onSaveProgress);
@@ -527,6 +649,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   showDictionaryRef.current = showDictionary;
   const largerViewRef = useRef(largerView);
   largerViewRef.current = largerView;
+  const hardcoreModeRef = useRef(hardcoreMode);
+  hardcoreModeRef.current = hardcoreMode;
+  const hardcoreLostHintShownRef = useRef(hardcoreLostHintShown);
+  hardcoreLostHintShownRef.current = hardcoreLostHintShown;
+  const onHardcoreLostPlayerRef = useRef(onHardcoreLostPlayer);
+  onHardcoreLostPlayerRef.current = onHardcoreLostPlayer;
+  const onHardcoreFirstTimeLostRef = useRef(onHardcoreFirstTimeLost);
+  onHardcoreFirstTimeLostRef.current = onHardcoreFirstTimeLost;
+  const onHardcoreSplitActiveChangeRef = useRef(onHardcoreSplitActiveChange);
+  onHardcoreSplitActiveChangeRef.current = onHardcoreSplitActiveChange;
+  const [hcLostBanner, setHcLostBanner] = useState(false);
+  const [hcPeelDir, setHcPeelDir] = useState<'up' | 'down'>('up');
+  const hcPeelDirRef = useRef<'up' | 'down'>('up');
+  hcPeelDirRef.current = hcPeelDir;
   const resizeRef = useRef<(() => void) | null>(null);
   const finishPointerRef = useRef<((pointerId: number) => void) | null>(null);
   const syncVirtualCursorRef = useRef<(() => void) | null>(null);
@@ -594,20 +730,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     setExpandedDict(null);
   }, []);
 
-  const showDictionaryToast = useCallback((word: string) => {
+  const showDictionaryToast = useCallback((word: string, force = false) => {
     if (!showDictionaryRef.current) return;
     const entry = WORD_DICTIONARY[word];
     if (!entry) return;
 
     const currentShown = savedProgressRef.current.shownDictionaryWords ?? [];
-    if (currentShown.includes(word)) return;
+    if (!force && currentShown.includes(word)) return;
 
-    const nextShown = [...currentShown, word];
-    savedProgressRef.current = {
-      ...savedProgressRef.current,
-      shownDictionaryWords: nextShown,
-    };
-    onMarkDictionaryWordShownRef.current?.(word);
+    if (!currentShown.includes(word)) {
+      const nextShown = [...currentShown, word];
+      savedProgressRef.current = {
+        ...savedProgressRef.current,
+        shownDictionaryWords: nextShown,
+      };
+      onMarkDictionaryWordShownRef.current?.(word);
+    }
 
     const id = nextDictIdRef.current++;
     setDictToasts((prev) => {
@@ -632,6 +770,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       setDictToasts((prev) => prev.filter((item) => item.id !== id));
     }, duration);
     dictTimersRef.current.set(id, timer);
+  }, []);
+
+  const dismissDictToast = useCallback((id: number) => {
+    const timer = dictTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      dictTimersRef.current.delete(id);
+    }
+    setDictToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const dismissAchievementBanner = useCallback(() => {
+    if (achTimerRef.current) {
+      window.clearTimeout(achTimerRef.current);
+      achTimerRef.current = null;
+    }
+    setAchievementBanner(null);
   }, []);
 
   const expandDictToast = useCallback((item: { entry: WordDictionaryEntry; id: number }) => {
@@ -683,13 +838,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         if (title !== VUA_TIENG_VIET_ACHIEVEMENT_ID) {
           const discoveredSet = new Set(savedProgressRef.current.discoveredWords ?? []);
           const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => discoveredSet.has(w));
-          const prereqDone = [
-            'toi biet noi tieng viet',
-            'viên cẹo của ác nhân!',
-            'có con cá chiên',
-            TUA_ACHIEVEMENT_ID,
-          ].every((id) => nextAchievements.includes(id));
-          if (allWordsDone && prereqDone && !nextAchievements.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
+          if (allWordsDone && !nextAchievements.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
             window.setTimeout(() => {
               triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
             }, 900);
@@ -701,21 +850,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   );
 
   // Also re-check "vua tiếng việt" whenever the player enters the game or progress updates
-  // (fixes cases where 26/26 words and all 4 prerequisite achievements were already saved).
+  // (unlocks as soon as all discoverable words are found).
   useEffect(() => {
     if (!isActive) return;
     const achList = savedProgress.achievements ?? [];
     if (achList.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) return;
     const discoveredSet = new Set(savedProgress.discoveredWords ?? []);
     const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => discoveredSet.has(w));
-    if (!allWordsDone) return;
-    const prereqDone = [
-      'toi biet noi tieng viet',
-      'viên cẹo của ác nhân!',
-      'có con cá chiên',
-      TUA_ACHIEVEMENT_ID,
-    ].every((id) => achList.includes(id));
-    if (prereqDone) {
+    if (allWordsDone) {
       triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
     }
   }, [isActive, savedProgress.discoveredWords, savedProgress.achievements, triggerAchievement]);
@@ -844,9 +986,32 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       toneId: string;
       prevRect: HintChoiceRect | null;
       nextRect: HintChoiceRect | null;
-      hoveredArrow: 'prev' | 'next' | null;
+      yesRect: HintChoiceRect | null;
+      noRect: HintChoiceRect | null;
+      hoveredArrow: 'prev' | 'next' | 'yes' | 'no' | null;
+      pendingGuideResume: boolean;
       spawnCandyAfter: boolean;
     } | null;
+    room1GateCutscene: {
+      step: number;
+      dimAnim: number;
+      spotX: number;
+      spotY: number;
+      spotRadius: number;
+      tileIds: string[];
+      prevRect: HintChoiceRect | null;
+      nextRect: HintChoiceRect | null;
+      hoveredArrow: 'prev' | 'next' | null;
+    } | null;
+    fadingSpotlights: {
+      spotX: number;
+      spotY: number;
+      spotRadius: number;
+      dimAnim: number;
+    }[];
+    hasShownRoom1GateCutscene: boolean;
+    room1ExitAnim: number;
+    hadRoom1ExitOpen: boolean;
     tacEjectImmuneIds: Set<string>;
     tacEjectImmuneTimer: number;
     acAnim: number;
@@ -938,13 +1103,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     room1NoPlayerTimer: number;
     room1NoPlayerHintAnim: number;
     hadRoom1NoPlayerHint: boolean;
+    room1GateReturnTimer: number;
+    room1GateQHintAnim: number;
+    room1GateQHintMode: 'none' | 'missing' | 'ready';
+    room1GateQHintText: string;
+    room1GateQMissingKey: string;
     hasShownTaSplitHint: boolean;
     taSplitHintTimer: number;
     taSplitHintAnim: number;
     dragStartedFromTa: boolean;
-    hoveredRoom2Signboard: boolean;
     fireCrackleTimer: number;
     stepDistAccum: number;
+    hcSplitMode: boolean;
+    hcSelectedTileId: string | null;
+    hcAimDragging: boolean;
+    hcAimDirX: number;
+    hcAimDirY: number;
+    hcShootImmune: { tileId: string; timer: number } | null;
+    hcLostPlayerNotified: boolean;
+    hcLostTimer: number;
+    hcLostHintTriggeredThisRun: boolean;
+    hcAutoSnapCooldown: number;
+    hcMagnetTarget: {
+      tileId: string;
+      anchorId: string;
+      offsetX: number;
+      offsetY: number;
+      isTone: boolean;
+    } | null;
   }>({
     tiles: createContinuousWorldTiles(),
     drag: null,
@@ -1050,6 +1236,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     hasCompletedTac: false,
     hasSeenAc: false,
     tacCutscene: null,
+    room1GateCutscene: null,
+    fadingSpotlights: [],
+    hasShownRoom1GateCutscene: false,
+    room1ExitAnim: 1,
+    hadRoom1ExitOpen: true,
     tacEjectImmuneIds: new Set(),
     tacEjectImmuneTimer: 0,
     acAnim: 0,
@@ -1124,14 +1315,136 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     room1NoPlayerTimer: 0,
     room1NoPlayerHintAnim: 0,
     hadRoom1NoPlayerHint: false,
+    room1GateReturnTimer: 0,
+    room1GateQHintAnim: 0,
+    room1GateQHintMode: 'none',
+    room1GateQHintText: '',
+    room1GateQMissingKey: '',
     hasShownTaSplitHint: false,
     taSplitHintTimer: 0,
     taSplitHintAnim: 0,
     dragStartedFromTa: false,
-    hoveredRoom2Signboard: false,
     fireCrackleTimer: 0,
     stepDistAccum: 0,
+    hcSplitMode: false,
+    hcSelectedTileId: null,
+    hcAimDragging: false,
+    hcAimDirX: 0,
+    hcAimDirY: 0,
+    hcShootImmune: null,
+    hcLostPlayerNotified: false,
+    hcLostTimer: 0,
+    hcLostHintTriggeredThisRun: false,
+    hcAutoSnapCooldown: 0,
+    hcMagnetTarget: null,
   });
+
+  const setHcSplitMode = useCallback((next: boolean) => {
+    const s = stateRef.current;
+    if (s.hcSplitMode === next) return;
+    s.hcSplitMode = next;
+    s.hcAimDragging = false;
+    s.hcAimDirX = 0;
+    s.hcAimDirY = 0;
+    if (!next) {
+      s.hcSelectedTileId = null;
+    } else {
+      const groups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
+      const pg = groups.find((g) => g.isFirstPerson);
+      if (pg && pg.tiles.length >= 2) {
+        const base = pg.tiles.filter((t) => !isToneChar(t.char));
+        s.hcSelectedTileId = (base[0] ?? pg.tiles[0]).id;
+      } else {
+        s.hcSplitMode = false;
+        s.hcSelectedTileId = null;
+      }
+    }
+    onHardcoreSplitActiveChangeRef.current?.(s.hcSplitMode);
+  }, []);
+
+  const fireHcSelectedTile = useCallback((dirX: number, dirY: number) => {
+    const s = stateRef.current;
+    if (!hardcoreModeRef.current || !s.hcSplitMode) return;
+    const mag = Math.hypot(dirX, dirY);
+    if (mag < 0.12) {
+      s.hcAimDragging = false;
+      s.hcAimDirX = 0;
+      s.hcAimDirY = 0;
+      return;
+    }
+    const groups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
+    const pg = groups.find((g) => g.isFirstPerson);
+    if (!pg || pg.tiles.length < 2) {
+      setHcSplitMode(false);
+      return;
+    }
+    const target =
+      pg.tiles.find((t) => t.id === s.hcSelectedTileId) ?? pg.tiles[0];
+    const nx = dirX / mag;
+    const ny = dirY / mag;
+    // Gentle soft "biu!" launch so blocks don't scatter uncontrollably
+    const HC_PEW_SPEED = 245;
+    target.x += nx * 16;
+    target.y += ny * 16;
+    target.flyVx = nx * HC_PEW_SPEED;
+    target.flyVy = ny * HC_PEW_SPEED;
+    target.z = Math.max(target.z, 9);
+    target.targetZ = 0;
+    target.scale = 1.15;
+    s.hcShootImmune = { tileId: target.id, timer: 0.45 };
+    s.velX = -nx * 36;
+    s.velY = -ny * 36;
+    s.floorSteering = false;
+    s.activePointerId = null;
+    soundFX.playSoftPew();
+    setHcSplitMode(false);
+    onSaveProgressRef.current({
+      currentRoom: s.currentRoom,
+      tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+      hasSteeredTa: s.hasSteeredTa,
+      hasCompletedTac: s.hasCompletedTac,
+      hasSeenAc: s.hasSeenAc,
+    });
+  }, [setHcSplitMode]);
+
+  useEffect(() => {
+    if (hardcoreShootRef) {
+      hardcoreShootRef.current = (vec) => {
+        fireHcSelectedTile(vec.x, vec.y);
+      };
+    }
+    if (hardcoreCycleTileRef) {
+      hardcoreCycleTileRef.current = () => {
+        const s = stateRef.current;
+        if (!s.hcSplitMode) return;
+        const groups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
+        const pg = groups.find((g) => g.isFirstPerson);
+        if (!pg || pg.tiles.length < 2) return;
+        const curIdx = pg.tiles.findIndex((t) => t.id === s.hcSelectedTileId);
+        const nextTile = pg.tiles[(curIdx + 1) % pg.tiles.length];
+        s.hcSelectedTileId = nextTile.id;
+        soundFX.playPickup();
+      };
+    }
+    return () => {
+      if (hardcoreShootRef) hardcoreShootRef.current = null;
+      if (hardcoreCycleTileRef) hardcoreCycleTileRef.current = null;
+    };
+  }, [hardcoreShootRef, hardcoreCycleTileRef, fireHcSelectedTile]);
+
+  useEffect(() => {
+    if (hardcoreSplitActive !== stateRef.current.hcSplitMode) {
+      setHcSplitMode(hardcoreSplitActive);
+    }
+  }, [hardcoreSplitActive, setHcSplitMode]);
+
+  useEffect(() => {
+    if (!hardcoreMode) {
+      setHcSplitMode(false);
+      setHcLostBanner(false);
+      onHardcoreLostPlayerRef.current?.(false);
+    }
+  }, [hardcoreMode, setHcSplitMode]);
 
   const resetEasterEggEffects = useCallback((
     s: typeof stateRef.current,
@@ -1220,6 +1533,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.hadQ3Hint = false;
 
     s.tacCutscene = null;
+    s.room1GateCutscene = null;
+    s.fadingSpotlights = [];
+    s.hasShownRoom1GateCutscene = false;
+    s.room1ExitAnim = 1;
+    s.hadRoom1ExitOpen = true;
     s.tacEjectImmuneIds = new Set();
     s.tacEjectImmuneTimer = 0;
     s.acCameraFocus = false;
@@ -1288,11 +1606,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.room1NoPlayerTimer = 0;
     s.room1NoPlayerHintAnim = 0;
     s.hadRoom1NoPlayerHint = false;
+    s.room1GateReturnTimer = 0;
+    s.room1GateQHintAnim = 0;
+    s.room1GateQHintMode = 'none';
+    s.room1GateQHintText = '';
+    s.room1GateQMissingKey = '';
     s.hasShownTaSplitHint = false;
     s.taSplitHintTimer = 0;
     s.taSplitHintAnim = 0;
     s.dragStartedFromTa = false;
-    s.hoveredRoom2Signboard = false;
     s.fireCrackleTimer = 0;
     s.lastTauGroupId = groups.find((g) => g.isTau)?.id ?? null;
     s.lastAuGroupId = groups.find((g) => g.isAu)?.id ?? null;
@@ -1509,6 +1831,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.ripples = [];
     s.velX = 0;
     s.velY = 0;
+    s.hcSplitMode = false;
+    s.hcSelectedTileId = null;
+    s.hcAimDragging = false;
+    s.hcAimDirX = 0;
+    s.hcAimDirY = 0;
+    s.hcShootImmune = null;
+    s.hcLostPlayerNotified = false;
+    s.hcLostTimer = 0;
+    s.hcLostHintTriggeredThisRun = false;
+    s.hcMagnetTarget = null;
+    setHcLostBanner(false);
+    onHardcoreSplitActiveChangeRef.current?.(false);
+    onHardcoreLostPlayerRef.current?.(false);
     s.trailTimer = 0;
     s.hasSteeredTa = alreadySteered;
     s.taHintAnim = alreadySteered ? 0 : 1;
@@ -1568,12 +1903,41 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (initialRoom === 1 && isActiveRef.current && showDictionaryRef.current && !isTaAlreadyKnown) {
       showDictionaryToast('ta');
     }
-    setGuideSignOpen(false);
+    if (initialRoom === 1) {
+      if (isActiveRef.current) {
+        pendingRoom1GuideRef.current = false;
+        setGuideSignOpen(true);
+      } else {
+        pendingRoom1GuideRef.current = true;
+        setGuideSignOpen(false);
+      }
+    } else {
+      pendingRoom1GuideRef.current = false;
+      setGuideSignOpen(false);
+    }
   }, [startRequest, resetEasterEggEffects, showDictionaryToast, clearAllDictToasts]);
 
   useEffect(() => {
+    if (isActive && outcome === 'PLAYING' && pendingRoom1GuideRef.current) {
+      pendingRoom1GuideRef.current = false;
+      setGuideSignOpen(true);
+    }
     prevIsActiveRef.current = isActive;
-  }, [isActive]);
+  }, [isActive, outcome]);
+
+  useEffect(() => {
+    const wasOpen = prevGuideSignOpenRef.current;
+    prevGuideSignOpenRef.current = guideSignOpen;
+    if (wasOpen && !guideSignOpen && isActiveRef.current) {
+      const cut = stateRef.current.tacCutscene;
+      if (cut && cut.pendingGuideResume) {
+        cut.pendingGuideResume = false;
+        cut.hoveredArrow = null;
+        cut.step = TAC_AFTER_CHOICE_STEP;
+        soundFX.playDialoguePage();
+      }
+    }
+  }, [guideSignOpen]);
 
   useEffect(() => {
     if (!isActive || outcome !== 'PLAYING') {
@@ -1675,7 +2039,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const resize = () => {
       const parent = canvas.parentElement;
       if (!parent) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = getTargetCanvasDpr();
       const w = Math.max(1, parent.clientWidth);
       const h = Math.max(1, parent.clientHeight);
       canvas.width = Math.max(1, Math.floor(w * dpr));
@@ -1693,6 +2057,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     resizeRef.current = resize;
     resize();
+    const unsubMobilePerf = subscribeMobilePerformanceMode(() => resize());
     window.addEventListener('resize', resize);
     const parentEl = canvas.parentElement;
     const ro =
@@ -1706,6 +2071,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     window.addEventListener('pointercancel', handleWindowPointerEnd, true);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
+    let lastRenderAt = 0;
     const step = (now: number) => {
       if (isActiveRef.current) {
         inactiveSince = null;
@@ -1718,6 +2084,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           return;
         }
       }
+
+      const minFrameMs = isMobilePerformanceMode() ? 22 : 15;
+      if (lastRenderAt > 0 && now - lastRenderAt < minFrameMs) {
+        animId = requestAnimationFrame(step);
+        return;
+      }
+      lastRenderAt = now;
 
       let didCtxSave = false;
       try {
@@ -1820,6 +2193,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.room1NoPlayerTimer = 0;
           s.room1NoPlayerHintAnim = 0;
           s.hadRoom1NoPlayerHint = false;
+          s.room1GateReturnTimer = 0;
+          s.room1GateQHintAnim = 0;
+          s.room1GateQHintMode = 'none';
+          s.room1GateQHintText = '';
+          s.room1GateQMissingKey = '';
           s.taSplitHintTimer = 0;
           s.taSplitHintAnim = 0;
           s.dragStartedFromTa = false;
@@ -1862,6 +2240,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.tuaSacEmitter = null;
           s.quoSwipe = null;
           s.tacCutscene = null;
+          s.room1GateCutscene = null;
+          s.fadingSpotlights = [];
           s.aSacPanic = null;
           s.oSacTiltTimer = 0;
           s.oSacTiltAnim = 0;
@@ -1993,7 +2373,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const prevDiscoveredSet = new Set(prevDiscovered);
         const newlyDiscovered: string[] = [];
         for (const g of groups) {
-          if (g.text === 'ác' && s.hasCompletedTac) continue;
           if (
             ALL_DISCOVERABLE_WORDS.includes(g.text) &&
             !prevDiscoveredSet.has(g.text) &&
@@ -2012,24 +2391,33 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const achList = savedProgressRef.current.achievements ?? [];
           const mergedSet = new Set(merged);
           const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => mergedSet.has(w));
-          const prereqDone = [
-            'toi biet noi tieng viet',
-            'viên cẹo của ác nhân!',
-            'có con cá chiên',
-            TUA_ACHIEVEMENT_ID,
-          ].every((id) => achList.includes(id));
-          if (allWordsDone && prereqDone && !achList.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
+          if (allWordsDone && !achList.includes(VUA_TIENG_VIET_ACHIEVEMENT_ID)) {
             triggerAchievement(VUA_TIENG_VIET_ACHIEVEMENT_ID, 4);
           }
         }
 
         const currentDictGroups = groups.filter((g) => g.isWord && WORD_DICTIONARY[g.text]);
+        const shownDictSet = new Set(savedProgressRef.current.shownDictionaryWords ?? []);
+        const newlyFormedDictWords: string[] = [];
+        for (const g of currentDictGroups) {
+          if (g.text === 'ta' && shownDictSet.has('ta')) continue;
+          if (!s.lastDictGroupIds.has(g.id) && !newlyFormedDictWords.includes(g.text)) {
+            newlyFormedDictWords.push(g.text);
+          }
+        }
         s.lastDictGroupIds = new Set(currentDictGroups.map((g) => g.id));
 
-        if (newlyDiscovered.length > 0 && isActiveRef.current) {
-          for (const w of newlyDiscovered) {
+        if (isActiveRef.current) {
+          const wordsToShow =
+            newlyDiscovered.length > 0 && newlyFormedDictWords.length > 0
+              ? Array.from(new Set([...newlyDiscovered, ...newlyFormedDictWords]))
+              : newlyDiscovered.length > 0
+                ? newlyDiscovered
+                : newlyFormedDictWords;
+          for (const w of wordsToShow) {
             if (WORD_DICTIONARY[w]) {
-              showDictionaryToast(w);
+              // "ta" only notifies once on first entry; never spam when reformed
+              showDictionaryToast(w, w !== 'ta');
             }
           }
         }
@@ -2097,7 +2485,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 toneId: tone.id,
                 prevRect: null,
                 nextRect: null,
+                yesRect: null,
+                noRect: null,
                 hoveredArrow: null,
+                pendingGuideResume: false,
                 spawnCandyAfter: s.hasSeenAc,
               };
               s.acCameraFocus = false;
@@ -2109,46 +2500,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
 
         if (hasAc && acGroup) {
+          s.acTiles = [...acGroup.tiles];
           if (s.hasCompletedTac) {
             s.acCameraFocus = false;
-            // Disallow keeping "ác" formed after "tác" has already been completed
-            s.acTiles = [];
-            const cTile = acGroup.tiles.find((t) => t.char === 'c');
-            const aTile = acGroup.tiles.find((t) => t.char === 'a');
-            const targetPush = cTile ?? acGroup.tiles[acGroup.tiles.length - 1];
-            if (targetPush && s.drag?.tileId !== targetPush.id) {
-              const zone = getTileDragZone(targetPush.y, cfg, targetPush.char);
-              const zb = getZoneBounds(zone, cfg, targetPush.char);
-              const dirX = aTile && targetPush.x < aTile.x ? -1 : 1;
-              const pushX = targetPush.x + dirX * 26;
-              if (pushX >= zb.minX && pushX <= zb.maxX) {
-                targetPush.x = pushX;
-                targetPush.flyVx = dirX * 195;
-                targetPush.flyVy = -45;
-              } else {
-                const altDir = -dirX;
-                targetPush.x = Math.max(zb.minX, Math.min(zb.maxX, targetPush.x + altDir * 26));
-                targetPush.flyVx = altDir * 195;
-                targetPush.flyVy = -55;
-              }
-              targetPush.z = 8;
-              targetPush.targetZ = 0;
-              s.wasAnyTileMoving = true;
-              soundFX.playWordBreak();
-            }
           } else {
-            s.acTiles = [...acGroup.tiles];
             s.hasSeenAc = true;
             if (acGroup.id !== s.lastAcGroupId) {
               s.acStep = 0;
-              s.acCameraFocus = true;
+              s.acCameraFocus = false;
               soundFX.playDevilLaugh();
             }
           }
         } else {
           s.acCameraFocus = false;
         }
-        if (s.drag || s.tacCutscene) {
+        if (s.drag || s.tacCutscene || s.room1GateCutscene) {
           s.acCameraFocus = false;
         }
 
@@ -2471,8 +2837,55 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.lastTuaSacGroupId = tuaSacGroup?.id ?? null;
       }
 
+      if (s.hcShootImmune) {
+        s.hcShootImmune.timer -= dt;
+        if (s.hcShootImmune.timer <= 0) {
+          s.hcShootImmune = null;
+        }
+      }
+
       if (!playerGroup) {
         s.floorSteering = false;
+        if (s.hcSplitMode) {
+          s.hcSplitMode = false;
+          s.hcSelectedTileId = null;
+          s.hcAimDragging = false;
+          onHardcoreSplitActiveChangeRef.current?.(false);
+        }
+        if (
+          hardcoreModeRef.current &&
+          isActiveRef.current &&
+          outcomeRef.current === 'PLAYING' &&
+          !isRewindingMotion &&
+          !s.tacCutscene &&
+          !s.room1GateCutscene
+        ) {
+          if (!s.hcLostPlayerNotified) {
+            s.hcLostPlayerNotified = true;
+            onHardcoreLostPlayerRef.current?.(true);
+          }
+          s.hcLostTimer += dt;
+          if (
+            s.hcLostTimer >= 0.65 &&
+            !hardcoreLostHintShownRef.current &&
+            !s.hcLostHintTriggeredThisRun
+          ) {
+            s.hcLostHintTriggeredThisRun = true;
+            setHcLostBanner(true);
+            soundFX.playHintPop();
+            onHardcoreFirstTimeLostRef.current?.();
+          }
+        }
+      } else {
+        if (s.hcSplitMode && s.hcSelectedTileId && !playerGroup.tiles.some((t) => t.id === s.hcSelectedTileId)) {
+          s.hcSelectedTileId = playerGroup.tiles[0]?.id ?? null;
+        }
+        if (s.hcLostPlayerNotified) {
+          s.hcLostPlayerNotified = false;
+          s.hcLostTimer = 0;
+          setHcLostBanner(false);
+          onHardcoreLostPlayerRef.current?.(false);
+        }
       }
 
       // Advance active shouting bubbles
@@ -2520,7 +2933,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       }
       const showTaSplitHint = Boolean(
-        s.taSplitHintTimer > 0 && !playerGroup && !s.tacCutscene && s.currentRoom <= 2
+        !hardcoreModeRef.current &&
+          s.taSplitHintTimer > 0 &&
+          !playerGroup &&
+          !s.tacCutscene &&
+          s.currentRoom <= 2
       );
       s.taSplitHintAnim +=
         ((showTaSplitHint ? 1 : 0) - s.taSplitHintAnim) * (1 - Math.exp(-10 * dt));
@@ -2574,6 +2991,53 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           t.y + getTileTotalHeight(t.char, cfg) > cfg.room3Bottom + 2 &&
           t.y < cfg.room3Bottom + 14
       );
+      const discSetForGate = new Set(savedProgressRef.current.discoveredWords ?? []);
+      const room1MissingWords = ROOM_WORDS[1].filter((w) => !discSetForGate.has(w));
+      const room1FoundCount = ROOM_WORDS[1].length - room1MissingWords.length;
+      const room1ExitTargetOpen =
+        s.lockedDoor1 ||
+        !s.hasShownRoom1GateCutscene ||
+        (hardcoreModeRef.current ? room1FoundCount >= 6 : room1FoundCount >= 4);
+
+      // Track Room 1 'q' hint after being blocked by the Room 1-2 gate (no hints in Hardcore mode)
+      const inRoom1GateReturn =
+        !hardcoreModeRef.current &&
+        s.hasShownRoom1GateCutscene &&
+        !s.room1GateCutscene &&
+        !s.lockedDoor1 &&
+        s.currentRoom === 1;
+      if (inRoom1GateReturn && isActiveRef.current && outcomeRef.current === 'PLAYING' && !isRewindingMotion) {
+        if (room1FoundCount >= 4) {
+          if (s.room1GateQHintMode !== 'ready') {
+            s.room1GateQHintMode = 'ready';
+            s.room1GateQHintText =
+              'bạn ghép đủ số từ cần để qua màn 2 rồi. bạn có thể ghép thêm nếu muốn, hoặc đi tiếp...';
+            soundFX.playHintPop();
+          }
+        } else {
+          s.room1GateReturnTimer += dt;
+          if (s.room1GateReturnTimer >= 10) {
+            const missingPair = room1MissingWords.slice(0, 2);
+            const missingKey = missingPair.join(', ');
+            if (s.room1GateQHintMode !== 'missing' || s.room1GateQMissingKey !== missingKey) {
+              const wasNotMissing = s.room1GateQHintMode !== 'missing';
+              s.room1GateQHintMode = 'missing';
+              s.room1GateQMissingKey = missingKey;
+              s.room1GateQHintText = `nếu bạn không biết ghép từ gì thì đây là ý tưởng: (${missingKey})`;
+              if (wasNotMissing) {
+                soundFX.playHintPop();
+              }
+            }
+          } else {
+            s.room1GateQHintMode = 'none';
+          }
+        }
+      }
+      const showRoom1GateQHint = Boolean(
+        inRoom1GateReturn && s.room1GateQHintMode !== 'none' && s.room1GateQHintText
+      );
+      s.room1GateQHintAnim +=
+        ((showRoom1GateQHint ? 1 : 0) - s.room1GateQHintAnim) * (1 - Math.exp(-10 * dt));
       const door1TargetOpen = !s.lockedDoor1 && (hasRoom1Qua || anyInDoorway1);
       const door2TargetOpen = !s.lockedDoor2 && (s.hasCompletedTac || anyInDoorway2);
       const door3TargetOpen = !s.lockedDoor3 && (hasRoom3Qua || anyInDoorway3);
@@ -2581,6 +3045,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         if (door1TargetOpen !== s.hadDoor1Open) {
           soundFX.playDoorSlide(door1TargetOpen);
           s.hadDoor1Open = door1TargetOpen;
+        }
+        if (room1ExitTargetOpen !== s.hadRoom1ExitOpen) {
+          soundFX.playDoorSlide(room1ExitTargetOpen);
+          s.hadRoom1ExitOpen = room1ExitTargetOpen;
         }
         if (door2TargetOpen !== s.hadDoor2Open) {
           soundFX.playDoorSlide(door2TargetOpen);
@@ -2594,11 +3062,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const animLerp = 1 - Math.exp(-10 * dt);
       s.passageAnim += ((door1TargetOpen ? 1 : 0) - s.passageAnim) * (1 - Math.exp(-7 * dt));
+      s.room1ExitAnim += ((room1ExitTargetOpen ? 1 : 0) - s.room1ExitAnim) * (1 - Math.exp(-7 * dt));
       s.passage2Anim += ((door2TargetOpen ? 1 : 0) - s.passage2Anim) * (1 - Math.exp(-7 * dt));
       s.passage3Anim += ((door3TargetOpen ? 1 : 0) - s.passage3Anim) * (1 - Math.exp(-7 * dt));
 
       if (s.tacCutscene) {
         s.tacCutscene.dimAnim = Math.min(1, s.tacCutscene.dimAnim + dt * 4.5);
+      }
+      if (s.room1GateCutscene) {
+        s.room1GateCutscene.dimAnim = Math.min(1, s.room1GateCutscene.dimAnim + dt * 4.5);
+      }
+      if (s.fadingSpotlights.length > 0) {
+        for (let i = s.fadingSpotlights.length - 1; i >= 0; i--) {
+          const sp = s.fadingSpotlights[i];
+          sp.dimAnim -= dt * 2.4;
+          sp.spotRadius += dt * 130;
+          if (sp.dimAnim <= 0.01) {
+            s.fadingSpotlights.splice(i, 1);
+          }
+        }
       }
       s.acAnim += ((hasAc ? 1 : 0) - s.acAnim) * animLerp;
       if (s.acAnim < 0.01 && !hasAc) {
@@ -2977,7 +3459,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         let anyPoolActive = s.tuaSacEmitter !== null || s.tuaSacDrops.length > 0;
         for (let z = 0; z < SAND_ZONE_LIST.length; z++) {
           const pool = s.waterPools[SAND_ZONE_LIST[z]];
-          if (drainWaterPool(pool, dt)) {
+          if (SAND_ZONE_LIST[z] === 'room3' && drainWaterPool(pool, dt)) {
             anyPoolActive = true;
           }
           if (stepWaterPool(pool, dt)) {
@@ -3263,20 +3745,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       }
 
-      if (outcomeRef.current === 'PLAYING' && !isRewindingMotion && !s.tacCutscene) {
+      if (
+        outcomeRef.current === 'PLAYING' &&
+        !isRewindingMotion &&
+        !s.tacCutscene &&
+        !s.room1GateCutscene
+      ) {
         const playerTiles = playerGroup ? playerGroup.tiles : [];
         let targetVx = 0;
         let targetVy = 0;
 
         const joy = joystickRef?.current;
         const joyMag = joy ? Math.hypot(joy.x, joy.y) : 0;
-        if (playerTiles.length >= 2 && joy && joyMag > 0.08) {
+        const joyDrivingAim = Boolean(hardcoreModeRef.current && s.hcSplitMode);
+        if (playerTiles.length >= 2 && joy && joyMag > 0.08 && !joyDrivingAim) {
           const clampedMag = Math.min(1, joyMag);
           const speed = 270 * clampedMag;
           targetVx = (joy.x / joyMag) * speed;
           targetVy = (joy.y / joyMag) * speed;
           s.hasSteeredTa = true;
-        } else if (playerTiles.length >= 2 && s.floorSteering) {
+        } else if (playerTiles.length >= 2 && s.floorSteering && !s.hcAimDragging) {
           const steerCoords = resolvePointerClientCoords(
             s.activePointerType,
             s.steerClientX,
@@ -3325,7 +3813,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const subDt = dt / SUBSTEPS;
 
         const canPlacePlayerWalls = (tryDx: number, tryDy: number): boolean => {
-          if (s.tacCutscene || playerTiles.length < 2) return false;
+          if (s.tacCutscene || s.room1GateCutscene || playerTiles.length < 2) return false;
           const activePlayerTiles = playerTiles.filter((t) => playerIds.has(t.id));
           if (activePlayerTiles.length < 2) return false;
 
@@ -3379,6 +3867,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   return false;
                 }
               }
+            }
+            // Keep the 2.5D exit wall into Room 2 closed until at least 4/6 Room 1 words are found
+            if (!room1ExitTargetOpen && !s.lockedDoor1 && nMaxY > cfg.room2Top - 40) {
+              if (t.y + tileH <= cfg.room2Top + 6) return false;
             }
 
             // Hallway 2 (Room 2 <-> Room 3)
@@ -3475,6 +3967,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     viol += Math.max(0.1, nMaxY - c.top);
                   }
                 }
+              }
+            }
+            if (!room1ExitTargetOpen && !s.lockedDoor1 && nMaxY > cfg.room2Top - 40) {
+              if (t.y + tH <= cfg.room2Top + 6) {
+                viol += Math.max(0.1, nMaxY - (cfg.room2Top - 40));
               }
             }
           }
@@ -3743,6 +4240,183 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
           }
 
+          const playerInHallwayGlobal = playerTiles.some((t) => {
+            const z = tileZones.get(t.id) ?? 'room1';
+            return z === 'hallway' || z === 'hallway2' || z === 'hallway3';
+          });
+          const peeledObsIds = new Set<string>();
+          const peeledThisSubstepIds = new Set<string>();
+
+          // Dedicated Hardcore obstacle-peeler pass (runs BEFORE general pair collisions so a grazed
+          // neighbor tile never kicks the obstacle away before the outer edge letter can peel off).
+          const peelUp = hcPeelDirRef.current === 'up';
+          const movingInPeelDir = peelUp ? s.velY < -1 : s.velY > 1;
+          if (
+            hardcoreModeRef.current &&
+            playerIds.size >= 2 &&
+            !s.tacCutscene &&
+            !s.room1GateCutscene &&
+            !playerInHallwayGlobal &&
+            movingInPeelDir
+          ) {
+            for (const obsTile of s.tiles) {
+              if (playerIds.size < 2) break;
+              if (
+                playerIds.has(obsTile.id) ||
+                peeledThisSubstepIds.has(obsTile.id) ||
+                obsTile.id === s.drag?.tileId ||
+                panicIds?.has(obsTile.id) ||
+                isToneChar(obsTile.char)
+              ) {
+                continue;
+              }
+              if (
+                s.tacEjectImmuneTimer > 0 &&
+                s.tacEjectImmuneIds.has(obsTile.id)
+              ) {
+                continue;
+              }
+              if (Math.hypot(obsTile.flyVx ?? 0, obsTile.flyVy ?? 0) >= 380) {
+                continue;
+              }
+
+              const pBase = playerTiles
+                .filter((pt) => playerIds.has(pt.id) && !isToneChar(pt.char))
+                .sort((u, v) => u.x - v.x);
+              if (pBase.length < 2) break;
+
+              // Find which base tile of the player word has the largest horizontal overlap with obsTile
+              let bestIdx = -1;
+              let bestOverlap = 0;
+              let secondOverlap = 0;
+              for (let k = 0; k < pBase.length; k++) {
+                const pt = pBase[k];
+                const ov =
+                  Math.min(pt.x + cfg.tileSize, obsTile.x + cfg.tileSize) -
+                  Math.max(pt.x, obsTile.x);
+                if (ov > bestOverlap) {
+                  secondOverlap = bestOverlap;
+                  bestOverlap = ov;
+                  bestIdx = k;
+                } else if (ov > secondOverlap) {
+                  secondOverlap = ov;
+                }
+              }
+
+              const isOuterEdge = bestIdx === 0 || bestIdx === pBase.length - 1;
+              if (!isOuterEdge || bestOverlap < 10 || bestOverlap <= secondOverlap + 2) {
+                continue;
+              }
+
+              const pTile = pBase[bestIdx];
+              const obsHit = getPairCollision(pTile, obsTile);
+              if (!obsHit) continue;
+
+              const obsH = getTileTopHeight(obsTile.char, cfg);
+              const pH = getTileTopHeight(pTile.char, cfg);
+              const obsCx = obsTile.x + cfg.tileSize * 0.5;
+              const obsCy = obsTile.y + obsH * 0.5;
+              const pCx = pTile.x + cfg.tileSize * 0.5;
+              const pCy = pTile.y + pH * 0.5;
+              const inFront = peelUp ? obsCy < pCy - 2 : obsCy > pCy + 2;
+              const notSideGraze =
+                bestOverlap >= 14 || Math.abs(obsCy - pCy) >= Math.abs(obsCx - pCx) * 0.5;
+              if (!inFront || !notSideGraze) continue;
+
+              const peeledIds = new Set<string>([pTile.id]);
+              for (const pt of playerTiles) {
+                if (
+                  playerIds.has(pt.id) &&
+                  isToneChar(pt.char) &&
+                  Math.abs(pt.x - pTile.x) <= 10 &&
+                  Math.abs(pTile.y - TONE_STACK_OFFSET_Y - pt.y) <= 14
+                ) {
+                  peeledIds.add(pt.id);
+                }
+              }
+              for (const pid of peeledIds) {
+                playerIds.delete(pid);
+                peeledThisSubstepIds.add(pid);
+              }
+
+              const newPy = peelUp
+                ? Math.max(obsTile.y + obsH + 2, pTile.y + 10)
+                : Math.min(obsTile.y - pH - 2, pTile.y - 10);
+              const deltaPy = newPy - pTile.y;
+              for (const pid of peeledIds) {
+                const live = s.tiles.find((t) => t.id === pid);
+                if (live) {
+                  live.y += deltaPy;
+                  live.flyVx = 0;
+                  live.flyVy = peelUp ? 110 : -110;
+                  live.z = Math.max(live.z, 8);
+                  live.scale = 1.12;
+                  clampBilliardWalls(live, tileZones.get(live.id) ?? 'room1');
+                }
+              }
+
+              const nudgeY = peelUp ? -4 : 4;
+              if (playerIds.size >= 2 && canPlacePlayerWalls(0, nudgeY)) {
+                playerTiles.forEach((pt) => {
+                  if (playerIds.has(pt.id)) pt.y += nudgeY;
+                });
+              } else if (playerIds.size === 1) {
+                // Remaining unblocked tile keeps a short forward inertia glide instead of stopping dead
+                const rawVx = s.velX * 0.7;
+                const rawVy = s.velY * 0.7;
+                const minGlide = 95;
+                const maxGlide = 155;
+                const rawMag = Math.hypot(rawVx, rawVy);
+                let glideVx = rawVx;
+                let glideVy = rawVy;
+                if (rawMag < minGlide) {
+                  const dirY = peelUp ? -1 : 1;
+                  const scale = rawMag > 1 ? minGlide / rawMag : 0;
+                  glideVx = rawMag > 1 ? rawVx * scale : 0;
+                  glideVy = rawMag > 1 ? rawVy * scale : dirY * minGlide;
+                } else if (rawMag > maxGlide) {
+                  const scale = maxGlide / rawMag;
+                  glideVx = rawVx * scale;
+                  glideVy = rawVy * scale;
+                }
+                for (const pt of playerTiles) {
+                  if (!playerIds.has(pt.id)) continue;
+                  const live = s.tiles.find((t) => t.id === pt.id);
+                  if (live) {
+                    live.y += nudgeY;
+                    live.flyVx = glideVx;
+                    live.flyVy = glideVy;
+                    clampBilliardWalls(live, tileZones.get(live.id) ?? 'room1');
+                  }
+                  playerIds.delete(pt.id);
+                  peeledThisSubstepIds.add(pt.id);
+                }
+                s.velX = 0;
+                s.velY = 0;
+                s.floorSteering = false;
+                s.activePointerId = null;
+              }
+
+              // Keep obstacle firmly anchored during peel so it never flies off
+              obsTile.flyVx = 0;
+              obsTile.flyVy = 0;
+              obsTile.z = 0;
+              peeledObsIds.add(obsTile.id);
+
+              s.hcShootImmune = { tileId: pTile.id, timer: 0.9 };
+              if (
+                s.hcMagnetTarget &&
+                (peeledIds.has(s.hcMagnetTarget.tileId) ||
+                  peeledIds.has(s.hcMagnetTarget.anchorId) ||
+                  s.hcMagnetTarget.tileId === obsTile.id ||
+                  s.hcMagnetTarget.anchorId === obsTile.id)
+              ) {
+                s.hcMagnetTarget = null;
+              }
+              soundFX.playSplitPlayer();
+            }
+          }
+
           for (let i = 0; i < s.tiles.length; i++) {
             const a = s.tiles[i];
             if (a.id === s.drag?.tileId || panicIds?.has(a.id)) continue;
@@ -3754,6 +4428,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               const bInPlayer = playerIds.has(b.id);
               if (aInPlayer && bInPlayer) continue;
               if (
+                (aInPlayer && (peeledObsIds.has(b.id) || peeledThisSubstepIds.has(b.id))) ||
+                (bInPlayer && (peeledObsIds.has(a.id) || peeledThisSubstepIds.has(a.id)))
+              ) {
+                continue;
+              }
+              if (
                 s.tacEjectImmuneTimer > 0 &&
                 ((s.tacEjectImmuneIds.has(a.id) && bInPlayer) ||
                   (s.tacEjectImmuneIds.has(b.id) && aInPlayer))
@@ -3762,10 +4442,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               }
 
               // If a fast thrown/launched block strikes "ta"/"tớ", allow splitting "ta"/"tớ" apart (except mid-hallway)
-              const playerInHallway = playerTiles.some((t) => {
-                const z = tileZones.get(t.id) ?? 'room1';
-                return z === 'hallway' || z === 'hallway2' || z === 'hallway3';
-              });
+              const playerInHallway = playerInHallwayGlobal;
               const aFlySpeed = Math.hypot(a.flyVx ?? 0, a.flyVy ?? 0);
               const bFlySpeed = Math.hypot(b.flyVx ?? 0, b.flyVy ?? 0);
               const splitPlayerByB = aInPlayer && !playerInHallway && bFlySpeed >= 380;
@@ -3859,11 +4536,91 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 b.y += ny * overlap * 0.5;
                 clampBilliardWalls(a, tileZones.get(a.id) ?? 'room1');
                 clampBilliardWalls(b, tileZones.get(b.id) ?? 'room1');
+                // If clamping one tile into a wall/corner kept them overlapped, push the other tile out immediately
+                const remHit = getPairCollision(a, b);
+                if (remHit && remHit.overlap > 0.25) {
+                  a.x -= remHit.nx * remHit.overlap;
+                  a.y -= remHit.ny * remHit.overlap;
+                  clampBilliardWalls(a, tileZones.get(a.id) ?? 'room1');
+                  const remHit2 = getPairCollision(a, b);
+                  if (remHit2 && remHit2.overlap > 0.25) {
+                    b.x += remHit2.nx * remHit2.overlap;
+                    b.y += remHit2.ny * remHit2.overlap;
+                    clampBilliardWalls(b, tileZones.get(b.id) ?? 'room1');
+                  }
+                }
               }
 
               const rvx = bvx - avx;
               const rvy = bvy - avy;
               const velAlongNormal = rvx * nx + rvy * ny;
+              const isHcImmunePair = Boolean(
+                s.hcShootImmune &&
+                  (a.id === s.hcShootImmune.tileId || b.id === s.hcShootImmune.tileId)
+              );
+
+              // In Hardcore mode, touching ANY compatible tile with the first-person word can auto-snap it into a word!
+              if (
+                hardcoreModeRef.current &&
+                !isHcImmunePair &&
+                !s.tacCutscene &&
+                !panicIds?.has(a.id) &&
+                !panicIds?.has(b.id) &&
+                (aSolid || bSolid) &&
+                Math.abs(nx) >= Math.abs(ny)
+              ) {
+                const otherTile = aSolid ? b : a;
+                const otherZone = tileZones.get(otherTile.id) ?? 'room1';
+                const pZone = playerTiles[0] ? (tileZones.get(playerTiles[0].id) ?? 'room1') : otherZone;
+                if (otherZone === pZone) {
+                  const zoneTiles = s.tiles.filter(
+                    (zt) => (tileZones.get(zt.id) ?? 'room1') === otherZone
+                  );
+                  const snap = findSnapCandidate(
+                    otherTile.id,
+                    otherTile.x,
+                    otherTile.y,
+                    zoneTiles,
+                    cfg,
+                    otherZone
+                  );
+                  if (
+                    snap &&
+                    (snap.kind === 'attach' ||
+                      snap.kind === 'stackTop' ||
+                      snap.kind === 'stackBottom')
+                  ) {
+                    const previewTiles = zoneTiles.map((t) =>
+                      t.id === otherTile.id ? { ...t, x: snap.x, y: snap.y } : t
+                    );
+                    const previewGroups = computeWordGroups(previewTiles, cfg, null);
+                    const formed = previewGroups.find((g) =>
+                      g.tiles.some((t) => t.id === otherTile.id)
+                    );
+                    if (formed?.isWord) {
+                      otherTile.x = snap.x;
+                      otherTile.y = snap.y;
+                      otherTile.z = 0;
+                      otherTile.targetZ = 0;
+                      otherTile.scale = 1.1;
+                      for (const ft of formed.tiles) {
+                        const live = s.tiles.find((t) => t.id === ft.id);
+                        if (live) {
+                          live.flyVx = 0;
+                          live.flyVy = 0;
+                        }
+                      }
+                      if (snap.kind === 'stackTop' || snap.kind === 'stackBottom') {
+                        soundFX.playSnapTone();
+                      } else {
+                        soundFX.playDrop(true);
+                      }
+                      continue;
+                    }
+                  }
+                }
+              }
+
               if (velAlongNormal < 0) {
                 if (aSolid) {
                   // Realistic inelastic push when player walks into a tile (prevents wall slingshot back onto player)
@@ -3879,13 +4636,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     a.z = Math.max(a.z, 5);
                   }
                 } else {
-                  const GENTLE_WORD_SNAP_IMPACT = 115;
+                  const GENTLE_WORD_SNAP_IMPACT = hardcoreModeRef.current ? 210 : 115;
                   const maxPairSpeed = Math.max(aFlySpeed, bFlySpeed);
                   const impactSpeed = Math.abs(velAlongNormal);
                   let snappedWord = false;
 
                   if (
+                    hardcoreModeRef.current &&
                     !s.tacCutscene &&
+                    !isHcImmunePair &&
                     !panicIds?.has(a.id) &&
                     !panicIds?.has(b.id) &&
                     impactSpeed <= GENTLE_WORD_SNAP_IMPACT &&
@@ -3917,7 +4676,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                         const formed = previewGroups.find((g) =>
                           g.tiles.some((t) => t.id === mover.id)
                         );
-                        if (formed?.isWord && !(s.hasCompletedTac && formed.text === 'ác')) {
+                        if (formed?.isWord) {
                           mover.x = snap.x;
                           mover.y = snap.y;
                           mover.z = 0;
@@ -3951,29 +4710,49 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   b.flyVx = bvx + imp * nx;
                   b.flyVy = bvy + imp * ny;
 
-                  if (splitPlayerByB) {
-                    playerIds.delete(a.id);
-                    s.floorSteering = false;
-                    s.activePointerId = null;
-                    s.velX = 0;
-                    s.velY = 0;
-                    a.z = Math.max(a.z, 6);
-                    soundFX.playSplitPlayer();
-                    if (!s.hasShownTaSplitHint && playerGroup?.isTa && s.currentRoom <= 2) {
-                      s.hasShownTaSplitHint = true;
-                      s.taSplitHintTimer = 5.5;
-                      soundFX.playHintPop();
+                  if (splitPlayerByB || splitPlayerByA) {
+                    const hitTile = splitPlayerByB ? a : b;
+                    const carryVx = s.velX * 0.7;
+                    const carryVy = s.velY * 0.7;
+                    const carryMag = Math.hypot(carryVx, carryVy);
+                    const maxGlide = 155;
+                    const glideScale = carryMag > maxGlide ? maxGlide / carryMag : 1;
+                    const glideVx = carryVx * glideScale;
+                    const glideVy = carryVy * glideScale;
+
+                    playerIds.delete(hitTile.id);
+                    hitTile.z = Math.max(hitTile.z, 6);
+
+                    if (playerIds.size >= 2) {
+                      // Unblocked remaining group keeps a short forward glide
+                      s.velX = glideVx;
+                      s.velY = glideVy;
+                    } else {
+                      // Single remaining unblocked tile receives short forward inertia via flyVx/flyVy
+                      if (carryMag > 10) {
+                        for (const pt of playerTiles) {
+                          if (!playerIds.has(pt.id)) continue;
+                          const live = s.tiles.find((t) => t.id === pt.id);
+                          if (live) {
+                            live.flyVx = glideVx;
+                            live.flyVy = glideVy;
+                          }
+                          playerIds.delete(pt.id);
+                        }
+                      }
+                      s.velX = 0;
+                      s.velY = 0;
                     }
-                  }
-                  if (splitPlayerByA) {
-                    playerIds.delete(b.id);
+
                     s.floorSteering = false;
                     s.activePointerId = null;
-                    s.velX = 0;
-                    s.velY = 0;
-                    b.z = Math.max(b.z, 6);
                     soundFX.playSplitPlayer();
-                    if (!s.hasShownTaSplitHint && playerGroup?.isTa && s.currentRoom <= 2) {
+                    if (
+                      !hardcoreModeRef.current &&
+                      !s.hasShownTaSplitHint &&
+                      playerGroup?.isTa &&
+                      s.currentRoom <= 2
+                    ) {
                       s.hasShownTaSplitHint = true;
                       s.taSplitHintTimer = 5.5;
                       soundFX.playHintPop();
@@ -3988,6 +4767,330 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 }
               }
             }
+          }
+
+          // Extra positional-only de-overlap pass for corner wedges so 2 tiles never visibly overlap then pop apart
+          for (let i = 0; i < s.tiles.length; i++) {
+            const a = s.tiles[i];
+            if (a.id === s.drag?.tileId || panicIds?.has(a.id)) continue;
+            const aZone = tileZones.get(a.id) ?? 'room1';
+            if (!isZoneInCurrentRoom(aZone)) continue;
+            const aInPlayer = playerIds.has(a.id);
+
+            for (let j = i + 1; j < s.tiles.length; j++) {
+              const b = s.tiles[j];
+              if (b.id === s.drag?.tileId || panicIds?.has(b.id)) continue;
+              const bZone = tileZones.get(b.id) ?? 'room1';
+              if (aZone !== bZone) continue;
+              const bInPlayer = playerIds.has(b.id);
+              if (aInPlayer && bInPlayer) continue;
+              if (
+                (aInPlayer && (peeledObsIds.has(b.id) || peeledThisSubstepIds.has(b.id))) ||
+                (bInPlayer && (peeledObsIds.has(a.id) || peeledThisSubstepIds.has(a.id)))
+              ) {
+                continue;
+              }
+              if (
+                s.tacEjectImmuneTimer > 0 &&
+                ((s.tacEjectImmuneIds.has(a.id) && bInPlayer) ||
+                  (s.tacEjectImmuneIds.has(b.id) && aInPlayer))
+              ) {
+                continue;
+              }
+              if (
+                s.hcMagnetTarget &&
+                ((s.hcMagnetTarget.tileId === a.id && s.hcMagnetTarget.anchorId === b.id) ||
+                  (s.hcMagnetTarget.tileId === b.id && s.hcMagnetTarget.anchorId === a.id))
+              ) {
+                continue;
+              }
+              const hit = getPairCollision(a, b);
+              if (!hit || hit.overlap <= 0.35) continue;
+              if (aInPlayer) {
+                b.x += hit.nx * hit.overlap;
+                b.y += hit.ny * hit.overlap;
+                clampBilliardWalls(b, bZone);
+                const rem = getPairCollision(a, b);
+                if (rem && rem.overlap > 0.35) {
+                  const rx = -rem.nx * rem.overlap;
+                  const ry = -rem.ny * rem.overlap;
+                  if (canPlacePlayerWalls(rx, ry)) {
+                    playerTiles.forEach((t) => {
+                      if (playerIds.has(t.id)) {
+                        t.x += rx;
+                        t.y += ry;
+                      }
+                    });
+                  } else {
+                    if (canPlacePlayerWalls(rx, 0)) {
+                      playerTiles.forEach((t) => {
+                        if (playerIds.has(t.id)) t.x += rx;
+                      });
+                    }
+                    if (canPlacePlayerWalls(0, ry)) {
+                      playerTiles.forEach((t) => {
+                        if (playerIds.has(t.id)) t.y += ry;
+                      });
+                    }
+                  }
+                }
+              } else if (bInPlayer) {
+                a.x -= hit.nx * hit.overlap;
+                a.y -= hit.ny * hit.overlap;
+                clampBilliardWalls(a, aZone);
+                const rem = getPairCollision(a, b);
+                if (rem && rem.overlap > 0.35) {
+                  const rx = rem.nx * rem.overlap;
+                  const ry = rem.ny * rem.overlap;
+                  if (canPlacePlayerWalls(rx, ry)) {
+                    playerTiles.forEach((t) => {
+                      if (playerIds.has(t.id)) {
+                        t.x += rx;
+                        t.y += ry;
+                      }
+                    });
+                  } else {
+                    if (canPlacePlayerWalls(rx, 0)) {
+                      playerTiles.forEach((t) => {
+                        if (playerIds.has(t.id)) t.x += rx;
+                      });
+                    }
+                    if (canPlacePlayerWalls(0, ry)) {
+                      playerTiles.forEach((t) => {
+                        if (playerIds.has(t.id)) t.y += ry;
+                      });
+                    }
+                  }
+                }
+              } else {
+                a.x -= hit.nx * hit.overlap * 0.5;
+                a.y -= hit.ny * hit.overlap * 0.5;
+                b.x += hit.nx * hit.overlap * 0.5;
+                b.y += hit.ny * hit.overlap * 0.5;
+                clampBilliardWalls(a, aZone);
+                clampBilliardWalls(b, bZone);
+                const rem = getPairCollision(a, b);
+                if (rem && rem.overlap > 0.35) {
+                  a.x -= rem.nx * rem.overlap;
+                  a.y -= rem.ny * rem.overlap;
+                  clampBilliardWalls(a, aZone);
+                }
+              }
+            }
+          }
+
+          // Hardcore Mode partner-anchored magnetic snap (tracks moving anchor live every substep)
+          if (hardcoreModeRef.current && !s.tacCutscene && !s.room1GateCutscene) {
+            const MAGNET_RADIUS = 34;
+            const LOCK_DIST = 4;
+
+            const curMag = s.hcMagnetTarget;
+            let keepCurMag = false;
+            if (curMag) {
+              const mt = s.tiles.find((it) => it.id === curMag.tileId);
+              const an = s.tiles.find((it) => it.id === curMag.anchorId);
+              if (
+                mt &&
+                an &&
+                !playerIds.has(mt.id) &&
+                !panicIds?.has(mt.id) &&
+                !panicIds?.has(an.id) &&
+                !(s.hcShootImmune && s.hcShootImmune.tileId === mt.id)
+              ) {
+                const tx = an.x + curMag.offsetX;
+                const ty = an.y + curMag.offsetY;
+                const d = Math.hypot(tx - mt.x, ty - mt.y);
+                if (d <= MAGNET_RADIUS + 14) {
+                  keepCurMag = true;
+                }
+              }
+            }
+            if (!keepCurMag) {
+              s.hcMagnetTarget = null;
+            }
+
+            s.hcAutoSnapCooldown -= subDt;
+            if (!s.hcMagnetTarget && s.hcAutoSnapCooldown <= 0) {
+              s.hcAutoSnapCooldown = 0.06;
+              const roomTiles = s.tiles.filter((rt) =>
+                isZoneInCurrentRoom(tileZones.get(rt.id) ?? 'room1')
+              );
+              const roomGroups = computeWordGroups(roomTiles, cfg, null);
+              let best: {
+                tileId: string;
+                anchorId: string;
+                offsetX: number;
+                offsetY: number;
+                isTone: boolean;
+                dist: number;
+              } | null = null;
+
+              for (const g of roomGroups) {
+                if (g.tiles.some((gt) => panicIds?.has(gt.id))) continue;
+                const base = g.tiles.filter((gt) => !isToneChar(gt.char));
+                const gZone = tileZones.get(g.tiles[0].id) ?? 'room1';
+                const gBounds = getZoneBounds(gZone, cfg, 'a');
+
+                if (base.length === 0) {
+                  // Loose tone mark (`´`): attract compatible vowels beneath it
+                  const sac = g.tiles[0];
+                  if (s.hcShootImmune && s.hcShootImmune.tileId === sac.id) continue;
+                  for (const cand of roomTiles) {
+                    if (cand.id === sac.id || playerIds.has(cand.id) || panicIds?.has(cand.id)) continue;
+                    if (s.hcShootImmune && s.hcShootImmune.tileId === cand.id) continue;
+                    if (!isVowelForTone(cand.char)) continue;
+                    const slotX = sac.x;
+                    const slotY = sac.y + TONE_STACK_OFFSET_Y;
+                    const dist = Math.hypot(slotX - cand.x, slotY - cand.y);
+                    if (dist > 2 && dist <= MAGNET_RADIUS && (!best || dist < best.dist)) {
+                      best = {
+                        tileId: cand.id,
+                        anchorId: sac.id,
+                        offsetX: 0,
+                        offsetY: TONE_STACK_OFFSET_Y,
+                        isTone: true,
+                        dist,
+                      };
+                    }
+                  }
+                  continue;
+                }
+
+                // Attract a loose tone mark (`´`) onto any untoned vowel in this group
+                for (const v of base) {
+                  if (!isVowelForTone(v.char)) continue;
+                  const alreadyToned = g.tiles.some(
+                    (gt) =>
+                      isToneChar(gt.char) &&
+                      Math.abs(gt.x - v.x) <= 8 &&
+                      Math.abs(v.y - TONE_STACK_OFFSET_Y - gt.y) <= 10
+                  );
+                  if (alreadyToned) continue;
+                  for (const cand of roomTiles) {
+                    if (!isToneChar(cand.char) || playerIds.has(cand.id) || panicIds?.has(cand.id)) continue;
+                    if (s.hcShootImmune && s.hcShootImmune.tileId === cand.id) continue;
+                    const slotX = v.x;
+                    const slotY = v.y - TONE_STACK_OFFSET_Y;
+                    const dist = Math.hypot(slotX - cand.x, slotY - cand.y);
+                    if (dist > 2 && dist <= MAGNET_RADIUS && (!best || dist < best.dist)) {
+                      best = {
+                        tileId: cand.id,
+                        anchorId: v.id,
+                        offsetX: 0,
+                        offsetY: -TONE_STACK_OFFSET_Y,
+                        isTone: true,
+                        dist,
+                      };
+                    }
+                  }
+                }
+
+                const first = base[0];
+                const last = base[base.length - 1];
+                const groupIds = new Set(g.tiles.map((gt) => gt.id));
+                const slots = [
+                  { anchor: first, offsetX: -cfg.tileStep, isLeft: true },
+                  { anchor: last, offsetX: cfg.tileStep, isLeft: false },
+                ];
+
+                for (const sl of slots) {
+                  const slotX = sl.anchor.x + sl.offsetX;
+                  const slotY = sl.anchor.y;
+                  if (slotX < gBounds.minX - 2 || slotX > gBounds.maxX + 2) continue;
+
+                  for (const cand of roomTiles) {
+                    if (groupIds.has(cand.id) || isToneChar(cand.char)) continue;
+                    if (playerIds.has(cand.id) || panicIds?.has(cand.id)) continue;
+                    if (s.hcShootImmune && s.hcShootImmune.tileId === cand.id) continue;
+                    if (Math.hypot(cand.flyVx ?? 0, cand.flyVy ?? 0) > 260) continue;
+
+                    const candGroup = roomGroups.find((cg) => cg.tiles.some((ct) => ct.id === cand.id));
+                    if (candGroup && candGroup.tiles.length > 1) continue;
+                    const candText = candGroup ? candGroup.text : cand.char;
+                    // Only single-letter or compatible word-building combinations magnetize
+                    const combinedText = sl.isLeft ? candText + g.text : g.text + candText;
+                    if (!isMagnetCompatible(combinedText)) continue;
+
+                    const dist = Math.hypot(slotX - cand.x, slotY - cand.y);
+                    if (dist <= 2 || dist > MAGNET_RADIUS) continue;
+                    if (best && dist >= best.dist) continue;
+
+                    const blocked = roomTiles.some(
+                      (other) =>
+                        other.id !== cand.id &&
+                        !groupIds.has(other.id) &&
+                        !isToneChar(other.char) &&
+                        Math.abs(other.x - slotX) < cfg.tileSize * 0.85 &&
+                        Math.abs(other.y - slotY) < cfg.tileSize * 0.85
+                    );
+                    if (blocked) continue;
+
+                    best = {
+                      tileId: cand.id,
+                      anchorId: sl.anchor.id,
+                      offsetX: sl.offsetX,
+                      offsetY: 0,
+                      isTone: false,
+                      dist,
+                    };
+                  }
+                }
+              }
+
+              if (best) {
+                s.hcMagnetTarget = {
+                  tileId: best.tileId,
+                  anchorId: best.anchorId,
+                  offsetX: best.offsetX,
+                  offsetY: best.offsetY,
+                  isTone: best.isTone,
+                };
+              }
+            }
+
+            const mag = s.hcMagnetTarget;
+            if (mag) {
+              const mt = s.tiles.find((it) => it.id === mag.tileId);
+              const an = s.tiles.find((it) => it.id === mag.anchorId);
+              if (
+                !mt ||
+                !an ||
+                playerIds.has(mt.id) ||
+                panicIds?.has(mt.id) ||
+                panicIds?.has(an.id) ||
+                (s.hcShootImmune && s.hcShootImmune.tileId === mt.id)
+              ) {
+                s.hcMagnetTarget = null;
+              } else {
+                const targetX = an.x + mag.offsetX;
+                const targetY = an.y + mag.offsetY;
+                const dist = Math.hypot(targetX - mt.x, targetY - mt.y);
+                if (dist <= LOCK_DIST) {
+                  mt.x = targetX;
+                  mt.y = targetY;
+                  mt.flyVx = 0;
+                  mt.flyVy = 0;
+                  mt.z = 0;
+                  mt.scale = 1.09;
+                  clampBilliardWalls(mt, tileZones.get(mt.id) ?? 'room1');
+                  if (mag.isTone) {
+                    soundFX.playSnapTone();
+                  } else {
+                    soundFX.playDrop(true);
+                  }
+                  s.hcMagnetTarget = null;
+                } else {
+                  const pull = 1 - Math.exp(-8.5 * subDt);
+                  mt.x += (targetX - mt.x) * pull;
+                  mt.y += (targetY - mt.y) * pull;
+                  mt.flyVx = (mt.flyVx ?? 0) * Math.exp(-10 * subDt);
+                  mt.flyVy = (mt.flyVy ?? 0) * Math.exp(-10 * subDt);
+                  clampBilliardWalls(mt, tileZones.get(mt.id) ?? 'room1');
+                }
+              }
+            }
+          } else {
+            s.hcMagnetTarget = null;
           }
         }
 
@@ -4464,19 +5567,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           }
           targetCamX = s.tacCutscene.spotX - VIEW_W / 2;
           targetCamY = s.tacCutscene.spotY - VIEW_H / 2 - 36;
-        } else if (s.acCameraFocus && hasAc && acGroup && !s.hasCompletedTac) {
-          const baseAc = acGroup.tiles.filter((t) => !isToneChar(t.char));
-          const refAc = baseAc.length > 0 ? baseAc : acGroup.tiles;
-          if (refAc.length > 0) {
-            const acCx =
-              (Math.min(...refAc.map((t) => t.vx)) +
-                Math.max(...refAc.map((t) => t.vx)) +
+        } else if (s.room1GateCutscene) {
+          const gateTiles = s.room1GateCutscene.tileIds
+            .map((id) => s.tiles.find((t) => t.id === id))
+            .filter((t): t is LetterTile => Boolean(t));
+          const baseGate = gateTiles.filter((t) => !isToneChar(t.char));
+          const refGate = baseGate.length > 0 ? baseGate : gateTiles;
+          if (refGate.length > 0) {
+            const cx =
+              (Math.min(...refGate.map((t) => t.vx)) +
+                Math.max(...refGate.map((t) => t.vx)) +
                 cfg.tileSize) /
               2;
-            const acCy = refAc[0].vy + cfg.tileSize / 2 - 4;
-            targetCamX = acCx - VIEW_W / 2;
-            targetCamY = acCy - VIEW_H / 2 - 36;
+            const cy = refGate[0].vy + cfg.tileSize / 2 - 4;
+            s.room1GateCutscene.spotX = cx;
+            s.room1GateCutscene.spotY = cy;
           }
+          targetCamX = s.room1GateCutscene.spotX - VIEW_W / 2;
+          targetCamY = s.room1GateCutscene.spotY - VIEW_H / 2 - 36;
         } else if (!s.drag && playerGroup && playerGroup.tiles.length >= 2) {
           const enter1Start = cfg.room1Bottom - 70;
           const enter1End = cfg.room2Top;
@@ -4506,6 +5614,41 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           } else if (ty < enter1End && !s.lockedDoor1) {
             const frac = (ty - enter1Start) / (enter1End - enter1Start);
             targetCamY = frac * ROOM2_CAMERA_Y;
+            // Trigger spotlight cutscene when player enters hallway 1 with insufficient Room 1 words
+            // (Hardcore requires all 6/6; normal mode requires >= 4/6)
+            if (
+              !isRewindingMotion &&
+              s.currentRoom === 1 &&
+              !s.hasShownRoom1GateCutscene &&
+              (hardcoreModeRef.current ? room1FoundCount < 6 : room1FoundCount <= 3) &&
+              ty >= cfg.hallwayTop + 34
+            ) {
+              const refP = basePlayer.length > 0 ? basePlayer : playerGroup.tiles;
+              const cx =
+                (Math.min(...refP.map((t) => t.vx)) +
+                  Math.max(...refP.map((t) => t.vx)) +
+                  cfg.tileSize) /
+                2;
+              const cy = refP[0].vy + cfg.tileSize / 2 - 4;
+              s.hasShownRoom1GateCutscene = true;
+              s.drag = null;
+              s.floorSteering = false;
+              s.activePointerId = null;
+              s.velX = 0;
+              s.velY = 0;
+              s.room1GateCutscene = {
+                step: 0,
+                dimAnim: 0.08,
+                spotX: cx,
+                spotY: cy,
+                spotRadius: 96,
+                tileIds: playerGroup.tiles.map((t) => t.id),
+                prevRect: null,
+                nextRect: null,
+                hoveredArrow: null,
+              };
+              soundFX.playHintPop();
+            }
           } else if (ty <= enter2Start && !s.lockedDoor2) {
             targetCamY = ROOM2_CAMERA_Y;
             if (s.currentRoom !== 2) {
@@ -4584,7 +5727,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Record 6s rolling history when playing normally
-      if (isActiveRef.current && outcomeRef.current === 'PLAYING' && !s.rewind && !s.tacCutscene) {
+      if (
+        isActiveRef.current &&
+        outcomeRef.current === 'PLAYING' &&
+        !s.rewind &&
+        !s.tacCutscene &&
+        !s.room1GateCutscene
+      ) {
         s.elapsedGameTime += dt;
         s.historyTimer += dt;
         if (s.historyTimer >= 0.05) {
@@ -4621,13 +5770,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       cs.vx += (instCamVx - cs.vx) * camVelLerp;
       cs.vy += (instCamVy - cs.vy) * camVelLerp;
 
-      const blurOn = isMotionBlurEnabled();
+      const blurOn = isMotionBlurEnabled() && !isMobilePerformanceMode();
       const camScreenScale = s.viewTransform.scale || 1;
       const camSpeedPx = Math.hypot(cs.vx, cs.vy) * camScreenScale;
       const rawCamBlur =
         !blurOn || prefersReducedMotionRef.current || !isActiveRef.current || isPausedRef.current
           ? 0
-          : Math.min(8.5, Math.max(0, (camSpeedPx - 60) / 135));
+          : Math.min(3.5, Math.max(0, (camSpeedPx - 120) / 220));
       const camBlurLerp = 1 - Math.exp(-(rawCamBlur > cs.blur ? 24 : 18) * safeDt);
       cs.blur += (rawCamBlur - cs.blur) * camBlurLerp;
 
@@ -4728,7 +5877,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         (offsetY - s.cameraY * scale) * dpr
       );
 
-      drawStaticContinuousWorld(ctx, cfg, dpr);
+      drawStaticContinuousWorld(ctx, cfg, dpr, {
+        left: s.cameraX - offsetX / scale - 24,
+        top: s.cameraY - offsetY / scale - 24,
+        width: canvas.width / (scale * dpr) + 48,
+        height: canvas.height / (scale * dpr) + 48,
+      });
       if (s.otRedAnim > 0.015 && s.otFireTiles.length > 0) {
         drawOtFloorAndWallScorch(ctx, s.otFireTiles, cfg, s.otRedAnim, timeSec);
       }
@@ -4767,14 +5921,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.lockedDoor1,
         s.lockedDoor2,
         s.passage3Anim,
-        s.lockedDoor3
+        s.lockedDoor3,
+        s.room1ExitAnim
       );
 
       const viewTop = s.cameraY - 160;
       const viewBot = s.cameraY + VIEW_H + 160;
-      if (cfg.room2Top - 40 <= viewBot && cfg.room2Top + 210 >= viewTop) {
-        drawRoom2GuideSignboard(ctx, cfg, s.hoveredRoom2Signboard, timeSec);
-      }
       const isTileVisible = (t: LetterTile) =>
         t.vy - t.z + cfg.tileSize + cfg.tileDepth >= viewTop && t.vy - t.z - 50 <= viewBot;
 
@@ -4993,7 +6145,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // Draw calm static/waving water pools and small corner drain pipes beneath floating tiles
       const allWaterPools = SAND_ZONE_LIST.map((z) => s.waterPools[z]);
       drawTuaSacWaterPools(ctx, allWaterPools);
-      drawWaterDrainPipes(ctx, allWaterPools);
+      drawWaterDrainPipes(ctx, [s.waterPools.room3]);
 
       // Pass 1: all ground shadows behind all tiles so enlarged words like "quá" never get covered
       for (const tile of sortedTiles) {
@@ -5287,6 +6439,69 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         drawAcDevilHorns(ctx, s.acTiles, cfg, s.acAnim, timeSec);
       }
 
+      // Hardcore Mode temporary split selection ring & aiming trajectory arrow
+      if (hardcoreModeRef.current && s.hcSplitMode && playerGroup && playerGroup.tiles.length >= 2) {
+        const selectedTile =
+          playerGroup.tiles.find((t) => t.id === s.hcSelectedTileId) ?? playerGroup.tiles[0];
+        const ts = cfg.tileSize;
+        const th = getTileTotalHeight(selectedTile.char, cfg);
+        const cx = selectedTile.vx + ts * 0.5;
+        const cy = selectedTile.vy - selectedTile.z + th * 0.5;
+        const pulse = 1 + Math.sin(timeSec * 8) * 0.06;
+
+        ctx.save();
+        ctx.strokeStyle = '#ff2334';
+        ctx.lineWidth = 3.2;
+        ctx.setLineDash([7, 4]);
+        ctx.strokeRect(
+          selectedTile.vx - 5 * pulse,
+          selectedTile.vy - selectedTile.z - 5 * pulse,
+          ts + 10 * pulse,
+          th + 10 * pulse
+        );
+        ctx.setLineDash([]);
+
+        // Determine aim direction from either desktop drag or mobile joystick
+        let ax = s.hcAimDragging ? s.hcAimDirX : 0;
+        let ay = s.hcAimDragging ? s.hcAimDirY : 0;
+        const joy = joystickRef?.current;
+        if (!s.hcAimDragging && joy && Math.hypot(joy.x, joy.y) > 0.12) {
+          ax = joy.x;
+          ay = joy.y;
+        }
+        const amag = Math.hypot(ax, ay);
+        if (amag > 0.12) {
+          const nx = ax / amag;
+          const ny = ay / amag;
+          const len = 58 + Math.min(1, amag) * 44;
+          const ex = cx + nx * len;
+          const ey = cy + ny * len;
+          ctx.strokeStyle = '#ff2334';
+          ctx.fillStyle = '#ff2334';
+          ctx.lineWidth = 3.5;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          // Arrowhead
+          const ang = Math.atan2(ny, nx);
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex - Math.cos(ang - 0.52) * 14, ey - Math.sin(ang - 0.52) * 14);
+          ctx.lineTo(ex - Math.cos(ang + 0.52) * 14, ey - Math.sin(ang + 0.52) * 14);
+          ctx.closePath();
+          ctx.fill();
+
+          // Dotted soft-landing preview
+          ctx.beginPath();
+          ctx.arc(ex + nx * 16, ey + ny * 16, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
       if (s.caAnim > 0.02 && s.caTiles.length > 0) {
         drawCaSingingNotes(ctx, s.caTiles, cfg, s.caAnim, timeSec);
       }
@@ -5319,6 +6534,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         qTileRoom1 &&
         !hasRoom1Qua &&
         !s.hasCreatedRoom1Qua &&
+        getFontStyle() === 'handwriting' &&
+        !hardcoreModeRef.current &&
         isTileVisible(qTileRoom1)
       ) {
         drawQLetterCaption(ctx, qTileRoom1, cfg, s.drag?.tileId === qTileRoom1.id);
@@ -5326,7 +6543,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const minBubbleTopY = s.cameraY + 12;
       beginSpeechBubbleFrame();
-      if (!s.tacCutscene) {
+      if (!s.tacCutscene && !s.room1GateCutscene) {
         // Draw player ("ta" / first-person) bubble first so it anchors cleanly at its natural height above the player
         if (
           nonTaFirstPerson &&
@@ -5361,6 +6578,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             cfg,
             'ghép thành chữ **"qua"** để qua màn!',
             1.0,
+            timeSec,
+            minBubbleTopY
+          );
+        } else if (
+          qTileRoom1 &&
+          s.currentRoom === 1 &&
+          s.room1GateQHintAnim > 0.02 &&
+          s.room1GateQHintText
+        ) {
+          drawSpeechBubble(
+            ctx,
+            [qTileRoom1],
+            cfg,
+            s.room1GateQHintText,
+            s.room1GateQHintAnim,
             timeSec,
             minBubbleTopY
           );
@@ -5464,7 +6696,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           );
         }
 
-        if (acGroup && s.acAnim > 0.02) {
+        if (!s.hasCompletedTac && acGroup && s.acAnim > 0.02) {
           const acLine = AC_DIALOGUE_LINES[Math.min(AC_DIALOGUE_LINES.length - 1, s.acStep)];
           const acRects = drawPagedDialogueBubble(
             ctx,
@@ -5574,21 +6806,125 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           .filter((t): t is LetterTile => Boolean(t));
         const tacLine =
           TAC_DIALOGUE_LINES[Math.min(TAC_DIALOGUE_LINES.length - 1, s.tacCutscene.step)];
-        const tacRects = drawPagedDialogueBubble(
+        if (s.tacCutscene.pendingGuideResume) {
+          s.tacCutscene.prevRect = null;
+          s.tacCutscene.nextRect = null;
+          s.tacCutscene.yesRect = null;
+          s.tacCutscene.noRect = null;
+        } else if (s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP) {
+          const hoveredControl =
+            s.tacCutscene.hoveredArrow === 'prev' ||
+            s.tacCutscene.hoveredArrow === 'yes' ||
+            s.tacCutscene.hoveredArrow === 'no'
+              ? s.tacCutscene.hoveredArrow
+              : null;
+          const tacChoiceRects = drawChoiceDialogueBubble(
+            ctx,
+            tacTilesForBubble,
+            cfg,
+            tacLine,
+            Math.min(1, s.tacCutscene.dimAnim * 1.4),
+            hoveredControl,
+            timeSec,
+            minBubbleTopY
+          );
+          s.tacCutscene.prevRect = tacChoiceRects?.prevRect ?? null;
+          s.tacCutscene.nextRect = null;
+          s.tacCutscene.yesRect = tacChoiceRects?.yesRect ?? null;
+          s.tacCutscene.noRect = tacChoiceRects?.noRect ?? null;
+        } else {
+          const tacRects = drawPagedDialogueBubble(
+            ctx,
+            tacTilesForBubble,
+            cfg,
+            tacLine,
+            s.tacCutscene.step,
+            TAC_DIALOGUE_LINES.length,
+            Math.min(1, s.tacCutscene.dimAnim * 1.4),
+            s.tacCutscene.hoveredArrow === 'prev' || s.tacCutscene.hoveredArrow === 'next'
+              ? s.tacCutscene.hoveredArrow
+              : null,
+            timeSec,
+            true,
+            minBubbleTopY
+          );
+          s.tacCutscene.prevRect = tacRects?.prevRect ?? null;
+          s.tacCutscene.nextRect = tacRects?.nextRect ?? null;
+          s.tacCutscene.yesRect = null;
+          s.tacCutscene.noRect = null;
+        }
+      }
+
+      if (s.fadingSpotlights.length > 0) {
+        const spotBounds = {
+          left: s.cameraX - offsetX / scale - 24,
+          top: s.cameraY - offsetY / scale - 24,
+          width: canvas.width / (scale * dpr) + 48,
+          height: canvas.height / (scale * dpr) + 48,
+        };
+        for (const sp of s.fadingSpotlights) {
+          drawSpotlightOverlay(
+            ctx,
+            cfg.worldWidth,
+            s.cameraY,
+            VIEW_H,
+            sp.spotX,
+            sp.spotY,
+            sp.spotRadius,
+            Math.max(0, sp.dimAnim),
+            timeSec,
+            spotBounds
+          );
+        }
+      }
+
+      if (s.room1GateCutscene) {
+        drawSpotlightOverlay(
           ctx,
-          tacTilesForBubble,
+          cfg.worldWidth,
+          s.cameraY,
+          VIEW_H,
+          s.room1GateCutscene.spotX,
+          s.room1GateCutscene.spotY,
+          s.room1GateCutscene.spotRadius,
+          s.room1GateCutscene.dimAnim,
+          timeSec,
+          {
+            left: s.cameraX - offsetX / scale - 24,
+            top: s.cameraY - offsetY / scale - 24,
+            width: canvas.width / (scale * dpr) + 48,
+            height: canvas.height / (scale * dpr) + 48,
+          }
+        );
+        const gateTilesForBubble = s.room1GateCutscene.tileIds
+          .map((id) => s.tiles.find((t) => t.id === id))
+          .filter((t): t is LetterTile => Boolean(t));
+        const hcGateLines = [
+          'từ từ đã nào...',
+          `bạn mới hoàn thành ${room1FoundCount}/6 từ của màn 1`,
+          'nếu bạn muốn thoát ra khỏi đây...',
+          'bạn phải hoàn thành đủ tất cả các từ để nhận thành tựu [vua tiếng việt] trong chế độ này!',
+        ];
+        const activeGateLines = hardcoreModeRef.current ? hcGateLines : ROOM1_GATE_DIALOGUE_LINES;
+        const clampedGateStep = Math.min(activeGateLines.length - 1, s.room1GateCutscene.step);
+        const gateLine = activeGateLines[clampedGateStep];
+        const useSplashFont = hardcoreModeRef.current && clampedGateStep === activeGateLines.length - 1;
+        const gateRects = drawPagedDialogueBubble(
+          ctx,
+          gateTilesForBubble,
           cfg,
-          tacLine,
-          s.tacCutscene.step,
-          TAC_DIALOGUE_LINES.length,
-          Math.min(1, s.tacCutscene.dimAnim * 1.4),
-          s.tacCutscene.hoveredArrow,
+          gateLine,
+          clampedGateStep,
+          activeGateLines.length,
+          Math.min(1, s.room1GateCutscene.dimAnim * 1.4),
+          s.room1GateCutscene.hoveredArrow,
           timeSec,
           true,
-          minBubbleTopY
+          minBubbleTopY,
+          useSplashFont ? '"Splash", cursive' : undefined
         );
-        s.tacCutscene.prevRect = tacRects?.prevRect ?? null;
-        s.tacCutscene.nextRect = tacRects?.nextRect ?? null;
+        s.room1GateCutscene.prevRect = gateRects?.prevRect ?? null;
+        s.room1GateCutscene.nextRect = gateRects?.nextRect ?? null;
       }
 
       if (s.quoSwipe) {
@@ -5636,6 +6972,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     animId = requestAnimationFrame(step);
     return () => {
       resizeRef.current = null;
+      unsubMobilePerf();
       ro?.disconnect();
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', resize);
@@ -5872,6 +7209,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (!cut) return;
     const cfg = WORLD_CONFIG;
 
+    if (cut.dimAnim > 0.01) {
+      s.fadingSpotlights.push({
+        spotX: cut.spotX,
+        spotY: cut.spotY,
+        spotRadius: cut.spotRadius,
+        dimAnim: cut.dimAnim,
+      });
+    }
     s.tacCutscene = null;
     s.hasCompletedTac = true;
     s.drag = null;
@@ -5990,11 +7335,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const s = stateRef.current;
     if (!s.tacCutscene) return;
     s.hoveredTileId = null;
+    if (s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP && !s.tacCutscene.pendingGuideResume) {
+      s.tacCutscene.hoveredArrow = inChoiceRect(s.tacCutscene.yesRect, wx, wy)
+        ? 'yes'
+        : inChoiceRect(s.tacCutscene.noRect, wx, wy)
+          ? 'no'
+          : inChoiceRect(s.tacCutscene.prevRect, wx, wy)
+            ? 'prev'
+            : null;
+      return;
+    }
     s.tacCutscene.hoveredArrow = inChoiceRect(s.tacCutscene.prevRect, wx, wy)
       ? s.tacCutscene.step > 0
         ? 'prev'
         : null
       : inChoiceRect(s.tacCutscene.nextRect, wx, wy)
+        ? 'next'
+        : null;
+  };
+
+  const syncRoom1GateHover = (wx: number, wy: number) => {
+    const s = stateRef.current;
+    if (!s.room1GateCutscene) return;
+    s.hoveredTileId = null;
+    s.room1GateCutscene.hoveredArrow = inChoiceRect(s.room1GateCutscene.prevRect, wx, wy)
+      ? s.room1GateCutscene.step > 0
+        ? 'prev'
+        : null
+      : inChoiceRect(s.room1GateCutscene.nextRect, wx, wy)
         ? 'next'
         : null;
   };
@@ -6100,24 +7468,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       WORLD_CONFIG,
       s.dragZone
     );
-    if (rawSnap && s.hasCompletedTac) {
-      const preview = applyTileDrop(
-        s.tiles,
-        dragged.id,
-        dragged.x,
-        dragged.y,
-        rawSnap,
-        WORLD_CONFIG,
-        s.dragZone,
-        false
-      );
-      const wouldFormAc = computeWordGroups(preview, WORLD_CONFIG, null).some(
-        (g) => g.text === 'ác'
-      );
-      s.drag.snap = wouldFormAc ? null : rawSnap;
-    } else {
-      s.drag.snap = rawSnap;
-    }
+    s.drag.snap = rawSnap;
   };
 
   const updateHoverAtWorld = (wx: number, wy: number) => {
@@ -6133,6 +7484,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
 
     if (
+      !s.hasCompletedTac &&
       s.acAnim > 0.35 &&
       s.acTiles.length > 0 &&
       isZoneInCurrentRoom(getTileDragZone(s.acTiles[0].y, WORLD_CONFIG, s.acTiles[0].char))
@@ -6158,17 +7510,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     s.caSacFishHovered = isOverCaSacFish(wx, wy);
 
-    if (s.currentRoom === 2) {
-      const signRect = getRoom2GuideSignboardRect(WORLD_CONFIG);
-      s.hoveredRoom2Signboard = inChoiceRect(
-        { x: signRect.x - 8, y: signRect.y - 10, w: signRect.w + 16, h: signRect.h + 22 },
-        wx,
-        wy
-      );
-    } else {
-      s.hoveredRoom2Signboard = false;
-    }
-
     // Gentle cursor swipe on sand pile or water puddle lets player scatter particles playfully on hover
     if ((s.catGrains.length > 0 || hasAnyPoolWater(s.waterPools)) && !s.hoveredAcArrow && !s.hoveredQ3Choice) {
       const prev = s.lastSandPointer ?? { x: wx, y: wy };
@@ -6187,7 +7528,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       !s.hoveredQ3Choice &&
       !s.hoveredAcArrow &&
       !s.caSacFishHovered &&
-      !s.hoveredRoom2Signboard &&
       !s.floorCandy?.hovered
         ? hitTestTile(wx, wy)
         : null;
@@ -6218,6 +7558,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const { wx, wy } = toWorld(vc.x, vc.y, s.activePointerType);
     if (s.tacCutscene) {
       syncTacCutsceneHover(wx, wy);
+    } else if (s.room1GateCutscene) {
+      syncRoom1GateHover(wx, wy);
     } else if (s.drag) {
       syncDraggedTileToWorld(wx, wy);
     } else if (s.sandDragging) {
@@ -6233,9 +7575,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const s = stateRef.current;
     if (isPausedRef.current || outcomeRef.current !== 'PLAYING' || s.rewind) return;
+
+    // Hardcore Mode: right-click toggles temporary split mode
+    if (e.pointerType === 'mouse' && e.button === 2) {
+      if (hardcoreModeRef.current && !s.tacCutscene && !s.room1GateCutscene) {
+        e.preventDefault();
+        soundFX.playPickup();
+        setHcSplitMode(!s.hcSplitMode);
+      }
+      return;
+    }
+
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (s.activePointerId !== null) {
       const hasActiveInteraction = Boolean(s.drag || s.floorSteering || s.sandDragging);
       const isStale =
@@ -6256,8 +7609,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.pointerInsideCanvas = true;
     const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
 
-    // Lock all gameplay while "tác" spotlight cutscene is active; only navigate dialogue arrows
+    // Lock all gameplay while "tác" spotlight cutscene is active; only navigate dialogue controls
     if (s.tacCutscene) {
+      if (s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP && !s.tacCutscene.pendingGuideResume) {
+        if (inChoiceRect(s.tacCutscene.yesRect, wx, wy)) {
+          s.tacCutscene.hoveredArrow = null;
+          s.tacCutscene.pendingGuideResume = true;
+          guideBackdropPointerIdRef.current = null;
+          soundFX.playModalToggle(true);
+          setGuideSignOpen(true);
+        } else if (inChoiceRect(s.tacCutscene.noRect, wx, wy)) {
+          s.tacCutscene.hoveredArrow = null;
+          s.tacCutscene.step = TAC_AFTER_CHOICE_STEP;
+          soundFX.playDialoguePage();
+        } else if (inChoiceRect(s.tacCutscene.prevRect, wx, wy)) {
+          s.tacCutscene.hoveredArrow = null;
+          s.tacCutscene.step -= 1;
+          soundFX.playDialoguePage();
+        }
+        return;
+      }
       if (inChoiceRect(s.tacCutscene.prevRect, wx, wy) && s.tacCutscene.step > 0) {
         s.tacCutscene.step -= 1;
         soundFX.playDialoguePage();
@@ -6272,7 +7643,38 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       return;
     }
 
+    if (s.room1GateCutscene) {
+      if (inChoiceRect(s.room1GateCutscene.prevRect, wx, wy) && s.room1GateCutscene.step > 0) {
+        s.room1GateCutscene.step -= 1;
+        soundFX.playDialoguePage();
+      } else if (inChoiceRect(s.room1GateCutscene.nextRect, wx, wy)) {
+        const totalGateLines = hardcoreModeRef.current ? 4 : ROOM1_GATE_DIALOGUE_LINES.length;
+        if (s.room1GateCutscene.step < totalGateLines - 1) {
+          s.room1GateCutscene.step += 1;
+          soundFX.playDialoguePage();
+        } else {
+          const gateCut = s.room1GateCutscene;
+          if (gateCut.dimAnim > 0.01) {
+            s.fadingSpotlights.push({
+              spotX: gateCut.spotX,
+              spotY: gateCut.spotY,
+              spotRadius: gateCut.spotRadius,
+              dimAnim: gateCut.dimAnim,
+            });
+          }
+          s.room1GateCutscene = null;
+          s.drag = null;
+          s.floorSteering = false;
+          s.velX = 0;
+          s.velY = 0;
+          soundFX.playDoorSlide(false);
+        }
+      }
+      return;
+    }
+
     if (
+      !s.hasCompletedTac &&
       s.acAnim > 0.35 &&
       s.acTiles.length > 0 &&
       isZoneInCurrentRoom(getTileDragZone(s.acTiles[0].y, WORLD_CONFIG, s.acTiles[0].char)) &&
@@ -6327,21 +7729,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       return;
     }
 
-    if (s.currentRoom === 2) {
-      const signRect = getRoom2GuideSignboardRect(WORLD_CONFIG);
-      if (
-        inChoiceRect(
-          { x: signRect.x - 8, y: signRect.y - 10, w: signRect.w + 16, h: signRect.h + 22 },
-          wx,
-          wy
-        )
-      ) {
-        safeSetPointerCapture(e.currentTarget, e.pointerId);
-        guideSignPressedPointerIdRef.current = e.pointerId;
-        return;
-      }
-    }
-
     const hit = hitTestTile(wx, wy);
     const preGroupsCheck = hit ? computeWordGroups(s.tiles, WORLD_CONFIG, null) : [];
     const playerGroupCheck = hit ? preGroupsCheck.find((g) => g.isFirstPerson) : undefined;
@@ -6355,7 +7742,30 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         })
     );
 
-    if (hit && !isHallwayPlayerHit) {
+    // Hardcore Mode temporary split mode: select letter or aim-and-shoot on release
+    if (hardcoreModeRef.current && s.hcSplitMode) {
+      const preGroups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
+      const pg = preGroups.find((g) => g.isFirstPerson);
+      if (!pg || pg.tiles.length < 2) {
+        setHcSplitMode(false);
+        return;
+      }
+      if (hit && pg.tiles.some((t) => t.id === hit.id)) {
+        s.hcSelectedTileId = hit.id;
+        soundFX.playPickup();
+      }
+      const target = pg.tiles.find((t) => t.id === s.hcSelectedTileId) ?? pg.tiles[0];
+      const cx = target.x + WORLD_CONFIG.tileSize * 0.5;
+      const cy = target.y + getTileTotalHeight(target.char, WORLD_CONFIG) * 0.5;
+      s.hcAimDragging = true;
+      s.hcAimDirX = wx - cx;
+      s.hcAimDirY = wy - cy;
+      s.activePointerId = e.pointerId;
+      safeSetPointerCapture(e.currentTarget, e.pointerId);
+      return;
+    }
+
+    if (hit && !isHallwayPlayerHit && !hardcoreModeRef.current) {
 
       safeSetPointerCapture(e.currentTarget, e.pointerId);
       s.activePointerId = e.pointerId;
@@ -6460,6 +7870,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       syncTacCutsceneHover(wx, wy);
       return;
     }
+    if (s.room1GateCutscene) {
+      syncRoom1GateHover(wx, wy);
+      return;
+    }
+
+    if (s.hcAimDragging && hardcoreModeRef.current && s.hcSplitMode) {
+      const target = s.tiles.find((t) => t.id === s.hcSelectedTileId);
+      if (target) {
+        const cx = target.x + WORLD_CONFIG.tileSize * 0.5;
+        const cy = target.y + getTileTotalHeight(target.char, WORLD_CONFIG) * 0.5;
+        s.hcAimDirX = wx - cx;
+        s.hcAimDirY = wy - cy;
+      }
+      return;
+    }
 
     if (s.drag) {
       syncDraggedTileToWorld(wx, wy);
@@ -6483,6 +7908,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       safeReleasePointerCapture(el, pointerId);
     }
     s.activePointerId = null;
+
+    if (s.hcAimDragging) {
+      const dx = s.hcAimDirX;
+      const dy = s.hcAimDirY;
+      s.hcAimDragging = false;
+      s.hcAimDirX = 0;
+      s.hcAimDirY = 0;
+      if (Math.hypot(dx, dy) >= 18) {
+        fireHcSelectedTile(dx, dy);
+      }
+      return;
+    }
 
     if (s.sandDragging) {
       s.sandDragging = false;
@@ -6533,23 +7970,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       const throwSpeed = throwVel ? Math.hypot(throwVel.vx, throwVel.vy) : 0;
-      let effectiveSnap = throwSpeed > 820 ? null : s.drag.snap;
-      if (effectiveSnap && s.hasCompletedTac) {
-        const preview = applyTileDrop(
-          s.tiles,
-          dragged.id,
-          dragged.x,
-          dragged.y,
-          effectiveSnap,
-          WORLD_CONFIG,
-          s.dragZone,
-          false
-        );
-        const wouldFormAc = computeWordGroups(preview, WORLD_CONFIG, null).some(
-          (g) => g.text === 'ác'
-        );
-        if (wouldFormAc) effectiveSnap = null;
-      }
+      const effectiveSnap = throwSpeed > 820 ? null : s.drag.snap;
 
       const groupsBefore = computeWordGroups(s.tiles, WORLD_CONFIG, s.drag.tileId);
       const passageOpen =
@@ -6611,6 +8032,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       }
       if (
+        !hardcoreModeRef.current &&
         s.dragStartedFromTa &&
         !s.hasShownTaSplitHint &&
         !s.tacCutscene &&
@@ -6653,44 +8075,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   finishPointerRef.current = (pointerId) => finishPointerInteraction(pointerId, canvasRef.current);
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (guideSignPressedPointerIdRef.current === e.pointerId) {
-      guideSignPressedPointerIdRef.current = null;
-      safeReleasePointerCapture(e.currentTarget, e.pointerId);
-      const s = stateRef.current;
-      if (!isPausedRef.current && outcomeRef.current === 'PLAYING' && !s.rewind && s.currentRoom === 2) {
-        const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
-        const signRect = getRoom2GuideSignboardRect(WORLD_CONFIG);
-        if (
-          inChoiceRect(
-            { x: signRect.x - 8, y: signRect.y - 10, w: signRect.w + 16, h: signRect.h + 22 },
-            wx,
-            wy
-          )
-        ) {
-          guideBackdropPointerIdRef.current = null;
-          soundFX.playModalToggle(true);
-          setGuideSignOpen(true);
-        }
-      }
-      return;
-    }
     finishPointerInteraction(e.pointerId, e.currentTarget);
   };
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (guideSignPressedPointerIdRef.current === e.pointerId) {
-      guideSignPressedPointerIdRef.current = null;
-      safeReleasePointerCapture(e.currentTarget, e.pointerId);
-      return;
-    }
     finishPointerInteraction(e.pointerId, e.currentTarget);
   };
 
   const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (guideSignPressedPointerIdRef.current === e.pointerId) {
-      guideSignPressedPointerIdRef.current = null;
-      return;
-    }
     const s = stateRef.current;
     if (s.activePointerId !== null && e.pointerId !== s.activePointerId) return;
     finishPointerInteraction(e.pointerId, null);
@@ -6703,10 +8095,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           <filter
             id="game-cam-motion-blur"
             filterUnits="objectBoundingBox"
-            x="-60%"
-            y="-60%"
-            width="220%"
-            height="220%"
+            x="-6%"
+            y="-6%"
+            width="112%"
+            height="112%"
           >
             <feGaussianBlur
               ref={camFeBlurRef}
@@ -6826,26 +8218,52 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       <AnimatePresence>
         {achievementBanner && (
-          <motion.button
+          <motion.div
             key={achievementBanner.key}
-            type="button"
-            onClick={() => {
-              if (achTimerRef.current) {
-                window.clearTimeout(achTimerRef.current);
-                achTimerRef.current = null;
+            role="button"
+            tabIndex={0}
+            drag="x"
+            dragConstraints={{ left: 0, right: 320 }}
+            dragElastic={{ left: 0.08, right: 0.9 }}
+            dragSnapToOrigin
+            onDragStart={() => {
+              achDraggedRef.current = true;
+            }}
+            onDragEnd={(_, info) => {
+              if (info.offset.x > 72 || info.velocity.x > 360) {
+                dismissAchievementBanner();
               }
-              setAchievementBanner(null);
+              window.setTimeout(() => {
+                achDraggedRef.current = false;
+              }, 60);
+            }}
+            onClick={() => {
+              if (achDraggedRef.current) return;
+              dismissAchievementBanner();
               onOpenAchievementsRef.current?.();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                dismissAchievementBanner();
+                onOpenAchievementsRef.current?.();
+              }
             }}
             aria-label="nhấn để xem danh sách thành tựu"
             title="nhấn để xem thành tựu"
-            initial={{ opacity: 0, x: 24, y: -8 }}
-            animate={{ opacity: 1, x: 0, y: 0 }}
-            exit={{ opacity: 0, x: 24 }}
+            initial={{ opacity: 0, x: 42, y: -8 }}
+            animate={{ opacity: 1, x: 0, y: 0, rotate: 0 }}
+            exit={{
+              opacity: 0,
+              x: 340,
+              rotate: 4,
+              scale: 0.95,
+              transition: { duration: 0.34, ease: [0.4, 0, 0.9, 0.3] },
+            }}
             whileHover={{ x: -3, scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 320, damping: 24 }}
-            className="pointer-events-auto cursor-pointer text-left fixed top-[74px] right-4 z-30 overflow-visible focus:outline-none"
+            className="pointer-events-auto cursor-grab active:cursor-grabbing touch-pan-y text-left fixed top-[74px] right-4 z-30 overflow-visible focus:outline-none"
           >
             <SketchFrame
               seed={808}
@@ -6884,7 +8302,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   )}
               </div>
             </SketchFrame>
-          </motion.button>
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -6893,52 +8311,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         <div className="pointer-events-none fixed bottom-14 sm:bottom-16 right-2.5 sm:right-3.5 z-30 flex flex-col-reverse items-end gap-2 max-h-[calc(100%-88px)]">
           <AnimatePresence initial={false}>
             {dictToasts.map((item) => (
-              <motion.div
+              <SwipeableDictToast
                 key={item.id}
-                layout
-                initial={{ opacity: 0, scale: 0.85, y: 24 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.85, y: -16 }}
-                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                onClick={() => expandDictToast(item)}
-                role="button"
-                tabIndex={0}
-                aria-label={`mở rộng giải nghĩa từ ${item.entry.title}`}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    expandDictToast(item);
-                  }
-                }}
-                className="pointer-events-auto cursor-pointer w-[min(170px,calc(100vw-16px))] sm:w-[200px] h-[66px] sm:h-[76px] shrink-0"
-              >
-                <SketchFrame
-                  seed={818 + (item.id % 7)}
-                  fill="#fffef8"
-                  stroke="#261810"
-                  strokeWidth={2.0}
-                  shadowOffset={3}
-                  wobble={0.85}
-                  className="w-full h-full px-2 py-1.5 sm:px-2.5 sm:py-2 text-[#261810] flex flex-col overflow-visible"
-                >
-                  <div className="flex items-center justify-between gap-1.5 shrink-0">
-                    <div className="text-[11.5px] sm:text-[13px] font-bold leading-tight text-[#261810] truncate">
-                      {item.entry.title}
-                    </div>
-                    <BookOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#594030]" strokeWidth={2.2} />
-                  </div>
-                  <div className="mt-0.5 space-y-0.5 text-[9.5px] sm:text-[11px] leading-tight text-[#312016] overflow-hidden line-clamp-1">
-                    {item.entry.meanings.map((m, idx) => (
-                      <div key={idx}>{m}</div>
-                    ))}
-                  </div>
-                  {item.entry.note && (
-                    <div className="mt-auto pt-0.5 text-[9px] sm:text-[10px] leading-tight text-[#594030] truncate">
-                      {item.entry.note}
-                    </div>
-                  )}
-                </SketchFrame>
-              </motion.div>
+                item={item}
+                onExpand={expandDictToast}
+                onDismiss={dismissDictToast}
+              />
             ))}
           </AnimatePresence>
         </div>
@@ -7042,7 +8420,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             onPointerCancel={() => {
               guideBackdropPointerIdRef.current = null;
             }}
-            className="fixed inset-0 z-40 bg-[#fffef8]/80 backdrop-blur-[1.5px] flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-[#fffef8]/80 backdrop-blur-[1.5px] flex items-center justify-center p-4"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.9, y: 12 }}
@@ -7085,23 +8463,91 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   </SketchButton>
                 </div>
 
-                <p className="text-[16px] leading-relaxed text-[#312016]">
-                  ở mọi màn, cần dùng các từ có nghĩa gần với việc{' '}
-                  <strong className="font-bold text-[#261810]">mở cửa qua màn</strong> (
-                  <strong className="font-bold text-[#261810]">"mở"</strong>,{' '}
-                  <strong className="font-bold text-[#261810]">"qua"</strong>,{' '}
-                  <strong className="font-bold text-[#261810]">"tiếp"</strong>,...) để mở cửa qua
-                  màn và ít nhất một từ{' '}
-                  <strong className="font-bold text-[#261810]">ngôi thứ nhất</strong> (
-                  <strong className="font-bold text-[#261810]">"tôi"</strong>,{' '}
-                  <strong className="font-bold text-[#261810]">"tao"</strong>,{' '}
-                  <strong className="font-bold text-[#261810]">"mình"</strong>, ...) để di chuyển.
-                </p>
+                {hardcoreMode ? (
+                  <ul className="space-y-2 text-[15px] leading-snug text-[#312016]">
+                    <li>
+                      <strong className="font-bold text-[#261810]">• di chuyển:</strong> giữ chuột trái (hoặc joystick) để lái từ ngôi thứ nhất và đẩy chữ. không kéo thả chữ bằng chuột.
+                    </li>
+                    <li>
+                      <strong className="font-bold text-[#261810]">• ghép chữ:</strong> đẩy 2 chữ lại gần nhau để tự hút dính.
+                    </li>
+                    <li>
+                      <strong className="font-bold text-[#261810]">• tách chữ (bắn):</strong> bấm chuột phải (hoặc nút tách), chọn 1 chữ rồi thả để bắn tách.
+                    </li>
+                    <li>
+                      <strong className="font-bold text-[#261810]">• tách bằng vật cản:</strong> với từ 2+ chữ (vd: <strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tau</strong>), đi từ dưới lên vào chữ khác để tách chữ rìa bị chặn ra. đi từ trên xuống thì đẩy chữ bình thường.
+                    </li>
+                    <li>
+                      <strong className="font-bold text-[#261810]">• qua màn:</strong> ghép đủ tất cả các từ của màn đó.
+                    </li>
+                  </ul>
+                ) : (
+                  <ul className="space-y-2 text-[15.5px] leading-snug text-[#312016]">
+                    <li>
+                      <strong className="font-bold text-[#261810]">• qua màn:</strong> ghép các từ mở cửa (<strong className="font-bold text-[#261810]">mở</strong>, <strong className="font-bold text-[#261810]">qua</strong>, <strong className="font-bold text-[#261810]">tiếp</strong>,...) để mở lối đi.
+                    </li>
+                    <li>
+                      <strong className="font-bold text-[#261810]">• di chuyển:</strong> giữ chuột (hoặc joystick) để điều khiển từ ngôi thứ nhất (<strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tôi</strong>, <strong className="font-bold text-[#261810]">tao</strong>, <strong className="font-bold text-[#261810]">tớ</strong>, <strong className="font-bold text-[#261810]">mình</strong>,...).
+                    </li>
+                  </ul>
+                )}
               </SketchFrame>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
+
+      <AnimatePresence>
+        {hcLostBanner && hardcoreMode && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.18 }}
+            aria-hidden="true"
+            className="fixed top-[68px] left-[72px] w-[40px] z-30 pointer-events-none flex justify-center"
+          >
+            <svg
+              viewBox="0 0 40 62"
+              className="w-10 h-[62px] hc-arrow-bob drop-shadow-[0_0_8px_rgba(232,48,62,0.85)]"
+              fill="none"
+            >
+              <path
+                d="M20 4 L5 23 H14.5 V58 H25.5 V23 H35 Z"
+                fill="#ef2635"
+                stroke="#fff2f2"
+                strokeWidth="2.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {hardcoreMode && isActive && (
+        <div
+          className={`fixed left-4 z-30 pointer-events-auto select-none ${
+            joystickVisible ? 'bottom-[164px]' : 'bottom-4'
+          }`}
+        >
+          <SketchButton
+            variant="secondary"
+            seed={923}
+            shadowOffset={3}
+            ariaLabel="đổi luật đẩy lên và đẩy xuống"
+            title="đổi luật đẩy lên và đẩy xuống"
+            onClick={() => {
+              setHcPeelDir((prev) => {
+                const next = prev === 'up' ? 'down' : 'up';
+                soundFX.playModalToggle(next === 'down');
+                return next;
+              });
+            }}
+            className="h-10 px-3.5 text-[13.5px] font-bold whitespace-nowrap"
+          >
+            <span>{hcPeelDir === 'up' ? '↑ tách · ↓ đẩy' : '↓ tách · ↑ đẩy'}</span>
+          </SketchButton>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import type { PaperTheme } from '../types/settings';
+import type { FontStyle, PaperTheme } from '../types/settings';
 
 const HEX_MAP_TO_PRINT: Record<string, string> = {
   '#fffef8': '#ffffff',
@@ -19,30 +19,143 @@ const HEX_MAP_TO_PRINT: Record<string, string> = {
   '#b8a695': '#b0b0b0',
 };
 
-const RGBA_INK_REGEX = /^rgba\(\s*(38\s*,\s*24\s*,\s*16|20\s*,\s*12\s*,\s*8|18\s*,\s*10\s*,\s*6|28\s*,\s*16\s*,\s*10|48\s*,\s*24\s*,\s*16|255\s*,\s*254\s*,\s*248|252\s*,\s*251\s*,\s*242)\s*,\s*([0-9.]+)\s*\)$/i;
+const HEX_MAP_TO_HARDCORE: Record<string, string> = {
+  '#fffef8': '#070203',
+  '#fcfbf2': '#0d0406',
+  '#f6f4e8': '#130608',
+  '#f2efe0': '#19080b',
+  '#e9e6d6': '#230b0f',
+  '#ffffff': '#070203',
+  '#fafafa': '#0d0406',
+  '#f3f3f3': '#130608',
+  '#ededed': '#19080b',
+  '#e3e3e3': '#230b0f',
+  '#261810': '#ef2635',
+  '#170e09': '#030101',
+  '#312016': '#e02230',
+  '#38251a': '#d41f2d',
+  '#3d291d': '#c91c2a',
+  '#4a3324': '#bd1a27',
+  '#4f3727': '#b31825',
+  '#594030': '#a81622',
+  '#7f6857': '#94131e',
+  '#917a68': '#85101a',
+  '#b8a695': '#590b12',
+  '#111111': '#ef2635',
+  '#000000': '#030101',
+};
+
+const RGBA_INK_REGEX = /^rgba\(\s*(38\s*,\s*24\s*,\s*16|20\s*,\s*12\s*,\s*8|18\s*,\s*10\s*,\s*6|28\s*,\s*16\s*,\s*10|48\s*,\s*24\s*,\s*16|255\s*,\s*254\s*,\s*248|252\s*,\s*251\s*,\s*242|255\s*,\s*255\s*,\s*255|17\s*,\s*17\s*,\s*17)\s*,\s*([0-9.]+)\s*\)$/i;
+const FONT_SHORTHAND_REGEX = /^\s*(?:(italic|oblique)\s+)?(bold|bolder|lighter|normal|\d{3})\s+([0-9.]+px)\s+(.+)$/i;
 
 let currentTheme: PaperTheme = 'newsprint';
+let currentFontStyle: FontStyle = 'handwriting';
+let currentHardcoreMode = false;
+let currentMobilePerf = false;
 let patchInstalled = false;
 const listeners = new Set<(theme: PaperTheme) => void>();
+const fontStyleListeners = new Set<(style: FontStyle) => void>();
+const hardcoreListeners = new Set<(active: boolean) => void>();
+const mobilePerfListeners = new Set<(active: boolean) => void>();
+
+const mappedColorCache = new Map<string, string>();
+const mappedFontCache = new Map<string, string>();
 
 export function mapColorForTheme(value: string): string {
-  if (currentTheme !== 'print') return value;
+  if (!currentHardcoreMode && currentTheme !== 'print') return value;
+  const cached = mappedColorCache.get(value);
+  if (cached !== undefined) return cached;
+
   const trimmed = value.trim();
   const lower = trimmed.toLowerCase();
-  const direct = HEX_MAP_TO_PRINT[lower];
-  if (direct) return direct;
+  let result = value;
 
-  const rgbaMatch = RGBA_INK_REGEX.exec(trimmed);
-  if (rgbaMatch) {
-    const rgb = rgbaMatch[1].replace(/\s+/g, '');
-    const alpha = rgbaMatch[2];
-    if (rgb === '255,254,248') return `rgba(255, 255, 255, ${alpha})`;
-    if (rgb === '252,251,242') return `rgba(250, 250, 250, ${alpha})`;
-    if (rgb === '38,24,16') return `rgba(17, 17, 17, ${alpha})`;
-    if (rgb === '48,24,16') return `rgba(34, 34, 34, ${alpha})`;
-    return `rgba(0, 0, 0, ${alpha})`;
+  if (currentHardcoreMode) {
+    const direct = HEX_MAP_TO_HARDCORE[lower];
+    if (direct) {
+      result = direct;
+    } else {
+      const rgbaMatch = RGBA_INK_REGEX.exec(trimmed);
+      if (rgbaMatch) {
+        const rgb = rgbaMatch[1].replace(/\s+/g, '');
+        const alpha = parseFloat(rgbaMatch[2]);
+        const alphaStr = rgbaMatch[2];
+        if (rgb === '255,254,248' || rgb === '255,255,255') {
+          result = `rgba(10, 3, 5, ${alphaStr})`;
+        } else if (rgb === '252,251,242') {
+          result = `rgba(16, 5, 7, ${alphaStr})`;
+        } else if (rgb === '38,24,16' || rgb === '17,17,17') {
+          // Soft translucent shadows become dark crimson shadows; strong ink becomes vivid red
+          result = alpha <= 0.35
+            ? `rgba(185, 22, 34, ${Math.min(1, alpha * 1.15).toFixed(3)})`
+            : `rgba(239, 38, 53, ${alphaStr})`;
+        } else if (rgb === '48,24,16') {
+          result = `rgba(220, 32, 46, ${alphaStr})`;
+        } else {
+          result = `rgba(0, 0, 0, ${Math.min(1, alpha * 1.2).toFixed(3)})`;
+        }
+      }
+    }
+  } else {
+    const direct = HEX_MAP_TO_PRINT[lower];
+    if (direct) {
+      result = direct;
+    } else {
+      const rgbaMatch = RGBA_INK_REGEX.exec(trimmed);
+      if (rgbaMatch) {
+        const rgb = rgbaMatch[1].replace(/\s+/g, '');
+        const alpha = rgbaMatch[2];
+        if (rgb === '255,254,248' || rgb === '255,255,255') result = `rgba(255, 255, 255, ${alpha})`;
+        else if (rgb === '252,251,242') result = `rgba(250, 250, 250, ${alpha})`;
+        else if (rgb === '38,24,16' || rgb === '17,17,17') result = `rgba(17, 17, 17, ${alpha})`;
+        else if (rgb === '48,24,16') result = `rgba(34, 34, 34, ${alpha})`;
+        else result = `rgba(0, 0, 0, ${alpha})`;
+      }
+    }
   }
-  return value;
+
+  if (mappedColorCache.size > 512) mappedColorCache.clear();
+  mappedColorCache.set(value, result);
+  return result;
+}
+
+export function mapFontForStyle(value: string): string {
+  if (!currentHardcoreMode && currentFontStyle === 'handwriting') return value;
+  const cached = mappedFontCache.get(value);
+  if (cached !== undefined) return cached;
+
+  let result = value;
+  if (!/Emoji|Symbol|ui-sans-serif|DejaVu|Splash|Babylonica|\bOi\b/i.test(value)) {
+    const match = FONT_SHORTHAND_REGEX.exec(value);
+    if (match) {
+      const stylePart = match[1] ? `${match[1]} ` : '';
+      const weightToken = match[2].toLowerCase();
+      const sizePart = match[3];
+      const familyPart = match[4];
+
+      if (/Mynerve|Mansalva|Fuzzy Bubbles|Grandstander|Yeseva One|Playfair Display/i.test(familyPart)) {
+        const isMansalva = /Mansalva/i.test(familyPart);
+        const numWeight = parseInt(weightToken, 10);
+        const isBold =
+          isMansalva ||
+          weightToken === 'bold' ||
+          weightToken === 'bolder' ||
+          (!Number.isNaN(numWeight) && numWeight >= 700);
+        if (currentHardcoreMode) {
+          result = `${stylePart}${isBold ? 700 : 400} ${sizePart} "Playfair Display", Georgia, serif`;
+        } else if (currentFontStyle === 'modern') {
+          result = `${stylePart}${isBold ? 700 : 400} ${sizePart} "Grandstander", system-ui, sans-serif`;
+        } else {
+          result = isBold
+            ? `${stylePart}400 ${sizePart} "Yeseva One", "Playfair Display", Georgia, serif`
+            : `${stylePart}400 ${sizePart} "Playfair Display", Georgia, serif`;
+        }
+      }
+    }
+  }
+  if (mappedFontCache.size > 256) mappedFontCache.clear();
+  mappedFontCache.set(value, result);
+  return result;
 }
 
 export function installCanvasThemePatch(): void {
@@ -62,7 +175,7 @@ export function installCanvasThemePatch(): void {
           return origGet.call(this);
         },
         set(val: unknown) {
-          if (typeof val === 'string' && currentTheme === 'print') {
+          if (typeof val === 'string' && (currentHardcoreMode || currentTheme === 'print')) {
             origSet.call(this, mapColorForTheme(val));
           } else {
             origSet.call(this, val);
@@ -71,10 +184,30 @@ export function installCanvasThemePatch(): void {
       });
     });
 
+    const fontDesc = Object.getOwnPropertyDescriptor(proto, 'font');
+    if (fontDesc && fontDesc.set && fontDesc.get) {
+      const origFontSet = fontDesc.set;
+      const origFontGet = fontDesc.get;
+      Object.defineProperty(proto, 'font', {
+        configurable: true,
+        enumerable: fontDesc.enumerable,
+        get() {
+          return origFontGet.call(this);
+        },
+        set(val: unknown) {
+          if (typeof val === 'string' && (currentHardcoreMode || currentFontStyle !== 'handwriting')) {
+            origFontSet.call(this, mapFontForStyle(val));
+          } else {
+            origFontSet.call(this, val);
+          }
+        },
+      });
+    }
+
     if (typeof CanvasGradient !== 'undefined') {
       const origAddColorStop = CanvasGradient.prototype.addColorStop;
       CanvasGradient.prototype.addColorStop = function (offset: number, color: string) {
-        const mapped = currentTheme === 'print' ? mapColorForTheme(color) : color;
+        const mapped = currentHardcoreMode || currentTheme === 'print' ? mapColorForTheme(color) : color;
         return origAddColorStop.call(this, offset, mapped);
       };
     }
@@ -95,6 +228,7 @@ export function setPaperTheme(theme: PaperTheme): void {
     document.documentElement.setAttribute('data-paper-theme', theme);
   }
   if (changed) {
+    mappedColorCache.clear();
     listeners.forEach((fn) => fn(theme));
   }
 }
@@ -104,4 +238,78 @@ export function subscribePaperTheme(cb: (theme: PaperTheme) => void): () => void
   return () => {
     listeners.delete(cb);
   };
+}
+
+export function getFontStyle(): FontStyle {
+  return currentFontStyle;
+}
+
+export function setFontStyle(style: FontStyle): void {
+  installCanvasThemePatch();
+  const changed = currentFontStyle !== style;
+  currentFontStyle = style;
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-font-style', style);
+  }
+  if (changed) {
+    mappedFontCache.clear();
+    fontStyleListeners.forEach((fn) => fn(style));
+  }
+}
+
+export function subscribeFontStyle(cb: (style: FontStyle) => void): () => void {
+  fontStyleListeners.add(cb);
+  return () => {
+    fontStyleListeners.delete(cb);
+  };
+}
+
+export function isHardcoreMode(): boolean {
+  return currentHardcoreMode;
+}
+
+export function setHardcoreMode(active: boolean): void {
+  installCanvasThemePatch();
+  const changed = currentHardcoreMode !== active;
+  currentHardcoreMode = active;
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-hardcore', active ? 'true' : 'false');
+  }
+  if (changed) {
+    mappedColorCache.clear();
+    mappedFontCache.clear();
+    hardcoreListeners.forEach((fn) => fn(active));
+  }
+}
+
+export function subscribeHardcoreMode(cb: (active: boolean) => void): () => void {
+  hardcoreListeners.add(cb);
+  return () => {
+    hardcoreListeners.delete(cb);
+  };
+}
+
+export function isMobilePerformanceMode(): boolean {
+  return currentMobilePerf;
+}
+
+export function setMobilePerformanceMode(active: boolean): void {
+  const changed = currentMobilePerf !== active;
+  currentMobilePerf = active;
+  if (changed) {
+    mobilePerfListeners.forEach((fn) => fn(active));
+  }
+}
+
+export function subscribeMobilePerformanceMode(cb: (active: boolean) => void): () => void {
+  mobilePerfListeners.add(cb);
+  return () => {
+    mobilePerfListeners.delete(cb);
+  };
+}
+
+export function getTargetCanvasDpr(): number {
+  if (typeof window === 'undefined') return 1;
+  const raw = window.devicePixelRatio || 1;
+  return currentMobilePerf ? 1 : Math.min(raw, 1.5);
 }

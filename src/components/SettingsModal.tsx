@@ -12,6 +12,8 @@ interface SettingsModalProps {
   settings: GameSettings;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
+  onTriggerHardcore?: (origin: { x: number; y: number }) => void;
+  hardcoreTransitioning?: boolean;
 }
 
 const ToggleButton: React.FC<{
@@ -19,9 +21,10 @@ const ToggleButton: React.FC<{
   onToggle: () => void;
   seed: number;
   label: string;
-}> = ({ checked, onToggle, seed, label }) => (
+  danger?: boolean;
+}> = ({ checked, onToggle, seed, label, danger = false }) => (
   <SketchButton
-    variant={checked ? 'primary' : 'secondary'}
+    variant={checked ? (danger ? 'danger' : 'primary') : 'secondary'}
     seed={seed}
     shadowOffset={2}
     onClick={onToggle}
@@ -280,9 +283,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onChange,
   onClose,
+  onTriggerHardcore,
+  hardcoreTransitioning = false,
 }) => {
   const boilFrame = useLineBoilFrame();
   const boilOn = isLineBoilEnabled();
+  const forbiddenWrapRef = useRef<HTMLDivElement | null>(null);
 
   const update = <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
     onChange({ ...settings, [key]: value });
@@ -308,7 +314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             exit={{ scale: 0.94, y: 8, opacity: 0 }}
             transition={{ type: 'spring', stiffness: 360, damping: 28 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[500px] max-h-[90%] flex flex-col"
+            className="w-full max-w-[780px] max-h-[90%] flex flex-col"
           >
             <SketchFrame
               seed={717}
@@ -317,12 +323,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               strokeWidth={2.7}
               shadowOffset={7}
               wobble={1.3}
-              className="w-full p-3.5 sm:p-5"
+              className="w-full p-3.5 sm:p-5 overflow-hidden"
             >
+              {!settings.hardcoreMode && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-[3px] z-[1]"
+                  style={{
+                    background:
+                      'radial-gradient(ellipse 52% 24% at 100% 100%, #050102 0%, rgba(12, 2, 4, 0.96) 30%, rgba(88, 6, 15, 0.8) 54%, rgba(152, 16, 28, 0.34) 74%, rgba(152, 16, 28, 0) 100%), radial-gradient(ellipse 36% 18% at 78% 99%, rgba(10, 2, 4, 0.88) 0%, rgba(112, 10, 20, 0.5) 55%, rgba(0, 0, 0, 0) 100%), radial-gradient(ellipse 22% 20% at 100% 88%, rgba(8, 2, 4, 0.78) 0%, rgba(124, 12, 22, 0.38) 55%, rgba(0, 0, 0, 0) 100%)',
+                  }}
+                />
+              )}
               <SketchScrollArea
                 maxHeight={Math.max(150, getStageSize().height - 84)}
                 seed={790}
-                className="px-3 py-2 sm:px-4 sm:py-2.5"
+                className="relative z-10 px-3 py-2 sm:px-4 sm:py-2.5"
               >
                 {/* Header */}
                 <div className="flex items-center justify-between mb-2">
@@ -354,8 +370,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <BoilingDivider dashed={false} boilFrame={boilFrame} />
 
-                <div className="space-y-5 pt-4 text-[#261810]">
-                  {/* Section 1: thị giác */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 text-[#261810]">
+                  {/* Left column: thị giác */}
                   <section>
                     <h3
                       style={{ transform: `rotate(${headingTilt}deg)` }}
@@ -364,7 +380,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       thị giác
                     </h3>
                     <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center justify-between gap-3">
                         <span className="text-base">hiệu ứng frame-by-frame</span>
                         <ToggleButton
                           checked={settings.frameByFrame}
@@ -373,7 +389,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           label="hiệu ứng frame-by-frame"
                         />
                       </div>
-                      <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center justify-between gap-3">
                         <span className="text-base">hiệu ứng motion blur</span>
                         <ToggleButton
                           checked={settings.motionBlur}
@@ -382,7 +398,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           label="hiệu ứng motion blur"
                         />
                       </div>
-                      <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center justify-between gap-3">
                         <span className="text-base">tốc độ chậm hơn</span>
                         <ToggleButton
                           checked={settings.slowerSpeed}
@@ -391,7 +407,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           label="tốc độ chậm hơn"
                         />
                       </div>
-                      <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center justify-between gap-3">
                         <span className="text-base">chú thích từ điển</span>
                         <ToggleButton
                           checked={settings.showDictionary}
@@ -400,7 +416,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           label="chú thích từ điển"
                         />
                       </div>
-                      <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center justify-between gap-3">
                         <span className="text-base">độ trễ chuột</span>
                         <ToggleButton
                           checked={settings.cursorLag}
@@ -409,97 +425,162 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           label="độ trễ chuột"
                         />
                       </div>
-                      <div className="pt-1 flex flex-col gap-2">
-                        <span className="text-base">màu giấy</span>
-                        <div className="grid grid-cols-2 gap-3">
-                          {(
-                            [
-                              { value: 'newsprint' as const, label: 'giấy báo' },
-                              { value: 'print' as const, label: 'giấy in' },
-                            ]
-                          ).map((opt, idx) => (
+                      {!settings.hardcoreMode && (
+                        <>
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-base whitespace-nowrap">màu giấy</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {(
+                                [
+                                  { value: 'newsprint' as const, label: 'giấy báo' },
+                                  { value: 'print' as const, label: 'giấy in' },
+                                ]
+                              ).map((opt, idx) => (
+                                <SketchButton
+                                  key={opt.value}
+                                  variant={settings.paperTheme === opt.value ? 'primary' : 'secondary'}
+                                  seed={742 + idx * 5}
+                                  shadowOffset={2}
+                                  onClick={() => update('paperTheme', opt.value)}
+                                  className="h-[38px] px-2.5 text-[14px] font-bold whitespace-nowrap"
+                                >
+                                  <span className="translate-y-[1px]">{opt.label}</span>
+                                </SketchButton>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-base whitespace-nowrap">phông chữ</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {(
+                                [
+                                  { value: 'handwriting' as const, label: 'viết tay' },
+                                  { value: 'print' as const, label: 'nghiêm túc' },
+                                  { value: 'modern' as const, label: 'hiện đại' },
+                                ]
+                              ).map((opt, idx) => (
+                                <SketchButton
+                                  key={opt.value}
+                                  variant={settings.fontStyle === opt.value ? 'primary' : 'secondary'}
+                                  seed={754 + idx * 5}
+                                  shadowOffset={2}
+                                  onClick={() => update('fontStyle', opt.value)}
+                                  className="h-[36px] px-2 text-[13px] font-bold whitespace-nowrap"
+                                >
+                                  <span className="translate-y-[1px]">{opt.label}</span>
+                                </SketchButton>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Right column: thính giác & thiết bị */}
+                  <div className="space-y-5 border-t-2 sm:border-t-0 sm:border-l-2 border-dashed border-[#261810]/20 pt-5 sm:pt-0 sm:pl-6 flex flex-col justify-start">
+                    {/* Section 2: thính giác */}
+                    <section>
+                      <h3
+                        style={{ transform: `rotate(${-headingTilt}deg)` }}
+                        className="inline-block text-xl font-bold text-[#261810] mb-3 tracking-wide"
+                      >
+                        thính giác
+                      </h3>
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="inline-flex items-center gap-2 text-base">
+                            <span
+                              style={{ transform: `rotate(${boilOn ? gearTilt * 0.7 : 0}deg)` }}
+                              className="inline-flex"
+                            >
+                              {settings.volume <= 0 ? (
+                                <VolumeX className="w-4.5 h-4.5 text-[#594030]" />
+                              ) : (
+                                <Volume2 className="w-4.5 h-4.5 text-[#261810]" />
+                              )}
+                            </span>
+                            <span>âm thanh:</span>
+                          </span>
+                          <span className="text-base font-bold tabular-nums min-w-[48px] text-right">
+                            <span className="font-num">{settings.volume}</span>%
+                          </span>
+                        </div>
+                        <BoilingSlider
+                          value={settings.volume}
+                          onChange={(val) => update('volume', val)}
+                          boilFrame={boilFrame}
+                          boilOn={boilOn}
+                        />
+                      </div>
+                    </section>
+
+                    <BoilingDivider dashed boilFrame={boilFrame} />
+
+                    {/* Section 3: thiết bị */}
+                    <section className="pb-1">
+                      <h3
+                        style={{ transform: `rotate(${headingTilt}deg)` }}
+                        className="inline-block text-xl font-bold text-[#261810] mb-3 tracking-wide"
+                      >
+                        thiết bị
+                      </h3>
+                      <div className="flex flex-col gap-2.5">
+                        <span className="text-base">mobile</span>
+                        <div className="grid grid-cols-3 gap-2.5">
+                          {MOBILE_OPTIONS.map((opt, idx) => (
                             <SketchButton
                               key={opt.value}
-                              variant={settings.paperTheme === opt.value ? 'primary' : 'secondary'}
-                              seed={742 + idx * 5}
+                              variant={settings.mobileMode === opt.value ? 'primary' : 'secondary'}
+                              seed={730 + idx * 5}
                               shadowOffset={3}
-                              onClick={() => update('paperTheme', opt.value)}
-                              className="h-[42px] px-3 text-[15px] font-bold whitespace-nowrap"
+                              onClick={() => update('mobileMode', opt.value)}
+                              className="h-[40px] px-2 text-[14px] font-bold whitespace-nowrap"
                             >
                               <span className="translate-y-[1px]">{opt.label}</span>
                             </SketchButton>
                           ))}
                         </div>
                       </div>
-                    </div>
-                  </section>
+                    </section>
 
-                  <BoilingDivider dashed boilFrame={boilFrame} />
+                    <BoilingDivider dashed boilFrame={boilFrame} />
 
-                  {/* Section 2: thính giác */}
-                  <section>
-                    <h3
-                      style={{ transform: `rotate(${-headingTilt}deg)` }}
-                      className="inline-block text-xl font-bold text-[#261810] mb-3 tracking-wide"
-                    >
-                      thính giác
-                    </h3>
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="inline-flex items-center gap-2 text-base">
+                    {/* Forbidden setting row (or eerie empty void once triggered) */}
+                    <section className="pb-1">
+                      {settings.hardcoreMode ? (
+                        <div
+                          aria-hidden="true"
+                          className="h-[46px] w-full rounded-sm bg-black/55 border border-dashed border-[#e8303e]/18 shadow-[inset_0_2px_12px_rgba(0,0,0,0.85)]"
+                        />
+                      ) : (
+                        <div className="relative flex items-center justify-between gap-2.5 min-h-[48px]">
                           <span
-                            style={{ transform: `rotate(${boilOn ? gearTilt * 0.7 : 0}deg)` }}
-                            className="inline-flex"
+                            className="font-babylonica text-[26px] sm:text-[28px] leading-none text-[#fff5f5] tracking-wide translate-y-[2px]"
+                            style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}
                           >
-                            {settings.volume <= 0 ? (
-                              <VolumeX className="w-4.5 h-4.5 text-[#594030]" />
-                            ) : (
-                              <Volume2 className="w-4.5 h-4.5 text-[#261810]" />
-                            )}
+                            đừng tắt cài đặt này
                           </span>
-                          <span>âm thanh:</span>
-                        </span>
-                        <span className="text-base font-bold tabular-nums min-w-[48px] text-right">
-                          <span className="font-num">{settings.volume}</span>%
-                        </span>
-                      </div>
-                      <BoilingSlider
-                        value={settings.volume}
-                        onChange={(val) => update('volume', val)}
-                        boilFrame={boilFrame}
-                        boilOn={boilOn}
-                      />
-                    </div>
-                  </section>
-
-                  <BoilingDivider dashed boilFrame={boilFrame} />
-
-                  {/* Section 3: thiết bị */}
-                  <section className="pb-1">
-                    <h3
-                      style={{ transform: `rotate(${headingTilt}deg)` }}
-                      className="inline-block text-xl font-bold text-[#261810] mb-3 tracking-wide"
-                    >
-                      thiết bị
-                    </h3>
-                    <div className="flex flex-col gap-2.5">
-                      <span className="text-base">mobile</span>
-                      <div className="grid grid-cols-3 gap-3">
-                        {MOBILE_OPTIONS.map((opt, idx) => (
-                          <SketchButton
-                            key={opt.value}
-                            variant={settings.mobileMode === opt.value ? 'primary' : 'secondary'}
-                            seed={730 + idx * 5}
-                            shadowOffset={3}
-                            onClick={() => update('mobileMode', opt.value)}
-                            className="h-[42px] px-3 text-[15px] font-bold whitespace-nowrap"
-                          >
-                            <span className="translate-y-[1px]">{opt.label}</span>
-                          </SketchButton>
-                        ))}
-                      </div>
-                    </div>
-                  </section>
+                          <div ref={forbiddenWrapRef} className="shrink-0">
+                            <ToggleButton
+                              checked={!hardcoreTransitioning}
+                              onToggle={() => {
+                                if (hardcoreTransitioning) return;
+                                const rect = forbiddenWrapRef.current?.getBoundingClientRect();
+                                const origin = rect
+                                  ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+                                  : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+                                onTriggerHardcore?.(origin);
+                              }}
+                              seed={799}
+                              label="đừng tắt cài đặt này"
+                              danger
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  </div>
                 </div>
               </SketchScrollArea>
             </SketchFrame>

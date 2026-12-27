@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, SkipForward } from 'lucide-react';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
+import { useMotionBlurEnabled } from '../utils/motionBlur';
 import { soundFX } from '../utils/sound';
 
 type SlideTheme = 'dark' | 'light';
@@ -64,7 +65,23 @@ const INTRO_SLIDES: IntroSlide[] = [
 
 const FADE_DURATION_SEC = 0.75;
 const NORMAL_CHAR_STEP_MS = 32;
-const HOLD_CHAR_STEP_MS = NORMAL_CHAR_STEP_MS / 2;
+// Parabolic interval curve: y = a * x^2 + c (with x in [-1, 1])
+// Slow start (x = -1), smooth fastest flow at middle (x = 0), graceful slow landing (x = 1)
+const PARABOLA_A = 1.45;
+const PARABOLA_C = 0.5;
+
+function buildParabolicRevealTimes(totalSteps: number): number[] {
+  const times: number[] = new Array(totalSteps);
+  let acc = 0;
+  for (let i = 0; i < totalSteps; i++) {
+    times[i] = acc;
+    const p = totalSteps > 1 ? i / (totalSteps - 1) : 0;
+    const x = p * 2 - 1;
+    const y = PARABOLA_A * x * x + PARABOLA_C;
+    acc += NORMAL_CHAR_STEP_MS * y;
+  }
+  return times;
+}
 
 interface CharToken {
   char: string;
@@ -132,6 +149,8 @@ interface IntroSlideViewProps {
   fadeDuration: number;
   isHolding: boolean;
   slowerSpeed?: boolean;
+  prefersReducedMotion?: boolean;
+  onActiveHeightMeasure?: (height: number) => void;
   onMountTheme: (theme: SlideTheme) => void;
   onSentenceRevealed: () => void;
 }
@@ -143,10 +162,12 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
   fadeDuration,
   isHolding,
   slowerSpeed = false,
+  prefersReducedMotion = false,
+  onActiveHeightMeasure,
   onMountTheme,
   onSentenceRevealed,
 }) => {
-  const { wordTokens, totalSteps } = React.useMemo(() => {
+  const { wordTokens, totalSteps, revealTimes } = React.useMemo(() => {
     let order = 0;
     const words = parseBoldWords(slide.text);
     const tokens: WordToken[] = words.map((entry, wIdx) => {
@@ -160,7 +181,11 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
       }
       return { chars };
     });
-    return { wordTokens: tokens, totalSteps: order };
+    return {
+      wordTokens: tokens,
+      totalSteps: order,
+      revealTimes: buildParabolicRevealTimes(order),
+    };
   }, [slide.text]);
 
   const [visibleCount, setVisibleCount] = useState(0);
@@ -169,19 +194,27 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
   const holdingRef = useRef(isHolding);
   holdingRef.current = isHolding;
 
+  const textBlockRef = useRef<HTMLDivElement | null>(null);
+  const prevHeightRef = useRef(0);
+  const linePushAnimRef = useRef<Animation | null>(null);
+  const pRef = useRef<HTMLParagraphElement | null>(null);
+
   useEffect(() => {
     onMountTheme(slide.theme);
   }, [slide.theme, onMountTheme]);
 
-  // Initial delay before starting slide typing (waits cleanly for black fade-in on slide 0 or dark->light fade on slide 5)
+  // Reset typing cleanly on new slide
   useEffect(() => {
     notifiedRef.current = false;
+    prevHeightRef.current = 0;
+    linePushAnimRef.current?.cancel();
+    linePushAnimRef.current = null;
     setVisibleCount(0);
     setStarted(false);
 
     const themeChangedToLight = slide.theme === 'light' && prevTheme !== 'light';
     const initialDelayMs =
-      slideIndex === 0 ? 850 : themeChangedToLight ? 800 : 120;
+      slideIndex === 0 ? 850 : themeChangedToLight ? 800 : 180;
 
     const startId = window.setTimeout(() => {
       setStarted(true);
@@ -197,99 +230,207 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
     }
   }, [isHolding, started]);
 
-  // Character reveal timer: normal (32ms) when released, 2x speed (16ms) while held down
+  // Smooth upward push whenever text wraps onto a new line (FLIP animation via WAAPI)
+  useLayoutEffect(() => {
+    const pEl = pRef.current;
+    const blockEl = textBlockRef.current;
+    if (!pEl || !blockEl) return;
+
+    const nextH = pEl.offsetHeight;
+    onActiveHeightMeasure?.(nextH);
+    const prevH = prevHeightRef.current;
+    prevHeightRef.current = nextH;
+
+    if (!prefersReducedMotion && prevH > 0 && nextH > prevH + 4) {
+      const delta = (nextH - prevH) / 2;
+      let currentOffset = 0;
+      const transform = getComputedStyle(blockEl).transform;
+      if (transform && transform !== 'none') {
+        const match = transform.match(/matrix\([^,]+,[^,]+,[^,]+,[^,]+,[^,]+,\s*([^)]+)\)/);
+        if (match) currentOffset = parseFloat(match[1]) || 0;
+      }
+      linePushAnimRef.current?.cancel();
+      linePushAnimRef.current = blockEl.animate(
+        [
+          { transform: `translate3d(0, ${(currentOffset + delta).toFixed(2)}px, 0)` },
+          { transform: 'translate3d(0, 0px, 0)' },
+        ],
+        {
+          duration: 460,
+          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+        }
+      );
+    }
+  }, [visibleCount, prefersReducedMotion, onActiveHeightMeasure]);
+
+  useEffect(() => {
+    return () => {
+      linePushAnimRef.current?.cancel();
+    };
+  }, []);
+
+  const slowerSpeedRef = useRef(slowerSpeed);
+  slowerSpeedRef.current = slowerSpeed;
+
+  // Vsync-synced character reveal following parabolic speed curve y = ax^2 + c
   useEffect(() => {
     if (!started) return;
-    if (visibleCount >= totalSteps) {
+    if (totalSteps === 0) {
       if (!notifiedRef.current) {
-        const settleMs = holdingRef.current ? 140 : 280;
-        const settleId = window.setTimeout(() => {
-          if (!notifiedRef.current) {
-            notifiedRef.current = true;
-            onSentenceRevealed();
-          }
-        }, settleMs);
-        return () => window.clearTimeout(settleId);
+        notifiedRef.current = true;
+        onSentenceRevealed();
       }
       return;
     }
 
-    const baseStepMs = isHolding ? HOLD_CHAR_STEP_MS : NORMAL_CHAR_STEP_MS;
-    const stepMs = slowerSpeed ? Math.round(baseStepMs / 0.62) : baseStepMs;
-    const timer = window.setTimeout(() => {
-      setVisibleCount((prev) => Math.min(totalSteps, prev + 1));
-    }, stepMs);
+    let rafId = 0;
+    let settleId: number | null = null;
+    let lastTime = performance.now();
+    let elapsedMs = 0;
+    let shown = 0;
 
-    return () => window.clearTimeout(timer);
-  }, [started, visibleCount, totalSteps, isHolding, slowerSpeed, onSentenceRevealed]);
+    const tick = (now: number) => {
+      const dt = Math.max(0, Math.min(64, now - lastTime));
+      lastTime = now;
+      const speedMult = (holdingRef.current ? 2 : 1) * (slowerSpeedRef.current ? 0.62 : 1);
+      elapsedMs += dt * speedMult;
+
+      while (shown < totalSteps && elapsedMs >= revealTimes[shown]) {
+        shown += 1;
+      }
+      setVisibleCount((prev) => (prev === shown ? prev : shown));
+
+      if (shown >= totalSteps) {
+        if (!notifiedRef.current) {
+          const settleMs = holdingRef.current ? 140 : 280;
+          settleId = window.setTimeout(() => {
+            if (!notifiedRef.current) {
+              notifiedRef.current = true;
+              onSentenceRevealed();
+            }
+          }, settleMs);
+        }
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (settleId !== null) window.clearTimeout(settleId);
+    };
+  }, [started, totalSteps, revealTimes, onSentenceRevealed]);
 
   const isLight = slide.theme === 'light';
   const boilFrame = useLineBoilFrame();
   const boilOn = isLineBoilEnabled();
+  const motionBlurEnabled = useMotionBlurEnabled();
+  const useCharBlurMotion = motionBlurEnabled && !prefersReducedMotion;
 
   return (
-    <motion.div
-      initial={{ opacity: 1 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: fadeDuration, ease: 'easeInOut' }}
-      className="relative z-10 w-full max-w-3xl min-h-[200px] flex items-center justify-center px-2"
+    <div
+      ref={textBlockRef}
+      className="relative z-10 w-full max-w-3xl flex flex-col items-center justify-center px-2 will-change-transform"
     >
-      <p
-        className={`text-center text-xl sm:text-2xl md:text-[28px] leading-relaxed tracking-[0.012em] ${
-          isLight ? 'text-[#261810]' : 'text-[#fcfbf2]'
-        }`}
+      <motion.div
+        key={slideIndex}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: fadeDuration * 0.4 }}
+        className="w-full flex items-center justify-center"
       >
-        {wordTokens.map((wordToken, wIdx) => {
-          const renderedChars = wordToken.chars.filter((token) => token.order < visibleCount);
-          if (renderedChars.length === 0) return null;
+        <p
+          ref={pRef}
+          className={`text-center text-xl sm:text-2xl md:text-[28px] leading-relaxed tracking-[0.012em] transition-colors duration-700 ${
+            isLight ? 'text-[#261810]' : 'text-[#fcfbf2]'
+          }`}
+        >
+          {wordTokens.map((wordToken, wIdx) => {
+            const renderedChars = wordToken.chars.filter((token) => token.order < visibleCount);
+            if (renderedChars.length === 0) return null;
 
-          const lastOrderInWord = wordToken.chars[wordToken.chars.length - 1]?.order ?? -1;
-          const showTrailingSpace =
-            wIdx < wordTokens.length - 1 && visibleCount > lastOrderInWord + 1;
+            const lastOrderInWord = wordToken.chars[wordToken.chars.length - 1]?.order ?? -1;
+            const showTrailingSpace =
+              wIdx < wordTokens.length - 1 && visibleCount > lastOrderInWord + 1;
 
-          return (
-            <React.Fragment key={wIdx}>
-              <span className="inline-block whitespace-nowrap">
-                {renderedChars.map((token) => {
-                  const s = token.order * 37 + boilFrame * 101 + slideIndex * 13;
-                  const jx = boilOn ? (boilRand(s + 1) - 0.5) * 2.1 : 0;
-                  const jy = boilOn ? (boilRand(s + 2) - 0.5) * 2.4 : 0;
-                  const jRot = boilOn ? (boilRand(s + 3) - 0.5) * 4.2 : 0;
+            return (
+              <React.Fragment key={wIdx}>
+                <span className="inline-block whitespace-nowrap">
+                  {renderedChars.map((token) => {
+                    const s = token.order * 37 + boilFrame * 101 + slideIndex * 13;
+                    const jx = boilOn ? (boilRand(s + 1) - 0.5) * 2.1 : 0;
+                    const jy = boilOn ? (boilRand(s + 2) - 0.5) * 2.4 : 0;
+                    const jRot = boilOn ? (boilRand(s + 3) - 0.5) * 4.2 : 0;
 
-                  const isDigit = /[0-9]/.test(token.char);
+                    const isDigit = /[0-9]/.test(token.char);
 
-                  return (
-                    <span
-                      key={token.order}
-                      className={`${
-                        token.bold
-                          ? 'inline font-bold intro-char-fade'
-                          : 'inline intro-char-fade'
-                      }${isDigit ? ' font-num' : ''}`}
-                    >
+                    return (
                       <span
-                        className="inline-block will-change-transform"
-                        style={
-                          boilOn
-                            ? {
-                                transform: `translate3d(${jx.toFixed(2)}px, ${jy.toFixed(2)}px, 0) rotate(${jRot.toFixed(2)}deg)`,
-                              }
-                            : undefined
-                        }
+                        key={token.order}
+                        className={`${token.bold ? 'font-bold ' : ''}${
+                          useCharBlurMotion ? 'intro-char-blur-motion' : 'inline intro-char-fade'
+                        }${isDigit ? ' font-num' : ''}`}
                       >
-                        {token.char}
+                        <span
+                          className="inline-block will-change-transform"
+                          style={
+                            boilOn
+                              ? {
+                                  transform: `translate3d(${jx.toFixed(2)}px, ${jy.toFixed(2)}px, 0) rotate(${jRot.toFixed(2)}deg)`,
+                                }
+                              : undefined
+                          }
+                        >
+                          {token.char}
+                        </span>
                       </span>
-                    </span>
-                  );
-                })}
-              </span>
-              {showTrailingSpace ? ' ' : ''}
-            </React.Fragment>
-          );
-        })}
-      </p>
-    </motion.div>
+                    );
+                  })}
+                </span>
+                {showTrailingSpace ? ' ' : ''}
+              </React.Fragment>
+            );
+          })}
+        </p>
+      </motion.div>
+    </div>
+  );
+};
+
+interface PreviousSlideTextProps {
+  text: string;
+  activeTheme: SlideTheme;
+}
+
+const PreviousSlideText: React.FC<PreviousSlideTextProps> = ({ text, activeTheme }) => {
+  const words = React.useMemo(() => parseBoldWords(text), [text]);
+  const isLight = activeTheme === 'light';
+  return (
+    <p
+      className={`text-center text-xl sm:text-2xl md:text-[28px] leading-relaxed tracking-[0.012em] transition-colors duration-700 ${
+        isLight ? 'text-[#261810]' : 'text-[#fcfbf2]'
+      }`}
+    >
+      {words.map((entry, wIdx) => (
+        <React.Fragment key={wIdx}>
+          <span className="inline-block whitespace-nowrap">
+            {entry.word.map((item, cIdx) => {
+              const isDigit = /[0-9]/.test(item.char);
+              return (
+                <span
+                  key={cIdx}
+                  className={`${item.bold ? 'font-bold' : ''}${isDigit ? ' font-num' : ''}`}
+                >
+                  {item.char}
+                </span>
+              );
+            })}
+          </span>
+          {wIdx < words.length - 1 ? ' ' : ''}
+        </React.Fragment>
+      ))}
+    </p>
   );
 };
 
@@ -305,6 +446,9 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
   slowerSpeed = false,
 }) => {
   const [index, setIndex] = useState(0);
+  const [previousSlides, setPreviousSlides] = useState<
+    { index: number; text: string; startOffsetY: number }[]
+  >([]);
   const [activeTheme, setActiveTheme] = useState<SlideTheme>('dark');
   const [isSentenceRevealed, setIsSentenceRevealed] = useState(false);
   const [isHolding, setIsHolding] = useState(false);
@@ -314,6 +458,11 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
   const completedRef = useRef(false);
   const lastAdvanceAtRef = useRef(0);
   const downWhenRevealedRef = useRef(false);
+  const activeHeightRef = useRef(64);
+
+  const handleActiveHeightMeasure = useCallback((h: number) => {
+    if (h > 0) activeHeightRef.current = h;
+  }, []);
 
   const finishIntro = useCallback(() => {
     if (completedRef.current) return;
@@ -336,7 +485,16 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
       finishIntro();
       return;
     }
-    soundFX.playIntroChime(nextIndex);
+    const prevHeight = activeHeightRef.current || 64;
+    const entry = {
+      index,
+      text: INTRO_SLIDES[index].text,
+      startOffsetY: Math.round(prevHeight / 2 + 52),
+    };
+    setPreviousSlides((prev) => {
+      const next = [...prev, entry];
+      return next.length > 5 ? next.slice(next.length - 5) : next;
+    });
     setIsSentenceRevealed(false);
     setIndex(nextIndex);
   }, [index, finishIntro]);
@@ -425,19 +583,82 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
       transition={{ duration: fadeDuration, ease: 'easeInOut' }}
       className="relative w-full h-full flex items-center justify-center px-6 sm:px-14 cursor-pointer select-none"
     >
-      <AnimatePresence mode="wait">
-        <IntroSlideView
-          key={index}
-          slide={slide}
-          slideIndex={index}
-          prevTheme={prevTheme}
-          fadeDuration={fadeDuration}
-          isHolding={isHolding}
-          slowerSpeed={slowerSpeed}
-          onMountTheme={setActiveTheme}
-          onSentenceRevealed={handleSentenceRevealed}
-        />
-      </AnimatePresence>
+      {/* Previous slides anchored independently so active line-wraps never move them */}
+      <div
+        style={{
+          bottom: `calc(50% + ${Math.min(
+            132,
+            Math.max(58, Math.ceil((slide.text.length / 46) * 23 + 30))
+          )}px)`,
+        }}
+        className="pointer-events-none absolute left-1/2 -translate-x-1/2 w-full max-w-3xl px-6 sm:px-14 flex flex-col justify-end gap-4 sm:gap-5 overflow-visible z-[5]"
+      >
+        <AnimatePresence initial={false}>
+          {previousSlides.map((prevItem, i) => {
+            const depth = previousSlides.length - 1 - i;
+            const layerOpacity = Math.max(0.03, 0.36 * Math.pow(0.56, depth));
+            const layerScale = Math.max(0.76, 1 - (depth + 1) * 0.065);
+            const layerBlur = Math.min(5.5, 1.0 + depth * 1.15);
+            return (
+              <motion.div
+                key={prevItem.index}
+                layout
+                initial={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : {
+                        y: prevItem.startOffsetY,
+                        opacity: 1,
+                        scale: 1,
+                        filter: 'blur(0px)',
+                      }
+                }
+                animate={
+                  prefersReducedMotion
+                    ? { opacity: layerOpacity }
+                    : {
+                        y: 0,
+                        opacity: layerOpacity,
+                        scale: layerScale,
+                        filter: `blur(${layerBlur.toFixed(2)}px)`,
+                      }
+                }
+                exit={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : {
+                        y: -48,
+                        opacity: 0,
+                        scale: 0.72,
+                        filter: 'blur(6px)',
+                      }
+                }
+                transition={{
+                  duration: prefersReducedMotion ? 0.2 : 0.72,
+                  ease: [0.22, 1, 0.36, 1],
+                  layout: { duration: prefersReducedMotion ? 0.2 : 0.65, ease: [0.22, 1, 0.36, 1] },
+                }}
+                className="w-full origin-bottom"
+              >
+                <PreviousSlideText text={prevItem.text} activeTheme={activeTheme} />
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
+
+      <IntroSlideView
+        slide={slide}
+        slideIndex={index}
+        prevTheme={prevTheme}
+        fadeDuration={fadeDuration}
+        isHolding={isHolding}
+        slowerSpeed={slowerSpeed}
+        prefersReducedMotion={prefersReducedMotion}
+        onActiveHeightMeasure={handleActiveHeightMeasure}
+        onMountTheme={setActiveTheme}
+        onSentenceRevealed={handleSentenceRevealed}
+      />
 
       <button
         type="button"

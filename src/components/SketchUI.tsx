@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState
 import { useReducedMotion } from 'motion/react';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { useMotionBlurEnabled } from '../utils/motionBlur';
+import { isMobilePerformanceMode } from '../utils/theme';
 import { clientToElementLocal } from '../utils/viewport';
 import { resolvePointerClientCoords } from '../utils/virtualCursor';
 
@@ -128,8 +129,20 @@ export const SketchFrame: React.FC<SketchFrameProps> = ({
   const boilOn = isLineBoilEnabled();
   const effWobble = boilOn ? Math.max(2.1, wobble * 2.45) : wobble * 0.85;
   const pad = 2;
-  const paths = buildSketchRectPaths(size.w, size.h, pad, seed + boilFrame * 37, effWobble);
+  const frameSeed = seed + boilFrame * 37;
+  const paths = buildSketchRectPaths(size.w, size.h, pad, frameSeed, effWobble);
   const allowOverflow = className.includes('overflow-visible');
+  const isLargeFrame = size.w > 220 || size.h > 140;
+  const shadowJitterX = boilOn ? (seededRand(frameSeed + 201) - 0.5) * 1.8 : 0;
+  const shadowJitterY = boilOn ? (seededRand(frameSeed + 209) - 0.5) * 1.8 : 0;
+  const contentShiftX = boilOn ? (seededRand(frameSeed + 223) - 0.5) * (isLargeFrame ? 1.5 : 1.1) : 0;
+  const contentShiftY = boilOn ? (seededRand(frameSeed + 227) - 0.5) * (isLargeFrame ? 1.5 : 1.1) : 0;
+  const contentTilt = boilOn ? (seededRand(frameSeed + 229) - 0.5) * (isLargeFrame ? 0.52 : 0.88) : 0;
+  const contentBoilStyle = boilOn
+    ? {
+        transform: `translate3d(${contentShiftX.toFixed(2)}px, ${contentShiftY.toFixed(2)}px, 0) rotate(${contentTilt.toFixed(2)}deg)`,
+      }
+    : undefined;
 
   return (
     <div
@@ -145,8 +158,8 @@ export const SketchFrame: React.FC<SketchFrameProps> = ({
       >
         {shadowOffset > 0 && (
           <rect
-            x={pad + shadowOffset}
-            y={pad + shadowOffset}
+            x={pad + shadowOffset + shadowJitterX}
+            y={pad + shadowOffset + shadowJitterY}
             width={Math.max(4, size.w - pad * 2)}
             height={Math.max(4, size.h - pad * 2)}
             fill="#261810"
@@ -175,7 +188,10 @@ export const SketchFrame: React.FC<SketchFrameProps> = ({
       </svg>
 
       {/* Children stay clipped cleanly inside the outer frame padding unless overflow-visible */}
-      <div className={`relative z-10 ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'}`}>
+      <div
+        style={contentBoilStyle}
+        className={`relative z-10 ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'}`}
+      >
         {children}
       </div>
 
@@ -205,7 +221,7 @@ export const SketchFrame: React.FC<SketchFrameProps> = ({
 };
 
 interface SketchButtonProps {
-  variant?: 'primary' | 'secondary';
+  variant?: 'primary' | 'secondary' | 'danger';
   seed?: number;
   shadowOffset?: number;
   fbfStep?: number;
@@ -266,22 +282,29 @@ export const SketchButton: React.FC<SketchButtonProps> = ({
   const shadowJitterY = boilOn && !disabled ? (activeFrame === 1 ? -0.6 : activeFrame === 2 ? 0.8 : 0) : 0;
 
   const isPrimary = variant === 'primary';
+  const isDanger = variant === 'danger';
   const mouseHovered = hovered && !disabled;
   const fill = disabled
     ? '#e9e6d6'
-    : isPrimary
+    : isDanger
       ? mouseHovered
-        ? '#38251a'
-        : '#261810'
-      : mouseHovered
-        ? '#f6f4e8'
-        : '#fffef8';
+        ? '#e02535'
+        : '#c91d2c'
+      : isPrimary
+        ? mouseHovered
+          ? '#38251a'
+          : '#261810'
+        : mouseHovered
+          ? '#f6f4e8'
+          : '#fffef8';
 
   const textColor = disabled
     ? 'text-[#7f6857]'
-    : isPrimary
-      ? 'text-[#fffef8]'
-      : 'text-[#261810]';
+    : isDanger
+      ? 'text-[#fff5f5]'
+      : isPrimary
+        ? 'text-[#fffef8]'
+        : 'text-[#261810]';
 
   const strokeColor = disabled ? '#917a68' : '#261810';
 
@@ -400,7 +423,7 @@ export const SketchScrollArea: React.FC<SketchScrollAreaProps> = ({
     const fe = scrollFeBlurRef.current;
     const st = scrollBlurStateRef.current;
 
-    if (prefersReducedMotion || !motionBlurEnabled || !scrollEl || !contentEl || !fe) {
+    if (prefersReducedMotion || !motionBlurEnabled || isMobilePerformanceMode() || !scrollEl || !contentEl || !fe) {
       if (contentEl) contentEl.style.filter = '';
       if (thumbEl) thumbEl.removeAttribute('filter');
       if (fe) fe.setAttribute('stdDeviation', '0 0');

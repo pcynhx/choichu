@@ -1,5 +1,6 @@
 export type MobileMode = 'auto' | 'on' | 'off';
 export type PaperTheme = 'newsprint' | 'print';
+export type FontStyle = 'handwriting' | 'print' | 'modern';
 
 export interface GameSettings {
   frameByFrame: boolean;
@@ -8,8 +9,11 @@ export interface GameSettings {
   volume: number; // 0..100
   mobileMode: MobileMode;
   paperTheme: PaperTheme;
+  fontStyle: FontStyle;
   showDictionary: boolean;
   cursorLag: boolean;
+  hardcoreMode: boolean;
+  hardcoreLostHintShown: boolean;
 }
 
 const STORAGE_KEY = 'choi-chu-settings-v1';
@@ -21,8 +25,11 @@ export const DEFAULT_SETTINGS: GameSettings = {
   volume: 100,
   mobileMode: 'auto',
   paperTheme: 'newsprint',
+  fontStyle: 'handwriting',
   showDictionary: true,
   cursorLag: true,
+  hardcoreMode: false,
+  hardcoreLostHintShown: false,
 };
 
 export function loadSettings(): GameSettings {
@@ -39,6 +46,12 @@ export function loadSettings(): GameSettings {
       parsed.paperTheme === 'print' || parsed.paperTheme === 'newsprint'
         ? parsed.paperTheme
         : 'newsprint';
+    const fontStyle: FontStyle =
+      parsed.fontStyle === 'print' ||
+      parsed.fontStyle === 'modern' ||
+      parsed.fontStyle === 'handwriting'
+        ? parsed.fontStyle
+        : 'handwriting';
     const volume =
       typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
         ? Math.max(0, Math.min(100, Math.round(parsed.volume)))
@@ -53,12 +66,19 @@ export function loadSettings(): GameSettings {
       volume,
       mobileMode,
       paperTheme,
+      fontStyle,
       showDictionary:
         typeof parsed.showDictionary === 'boolean'
           ? parsed.showDictionary
           : DEFAULT_SETTINGS.showDictionary,
       cursorLag:
         typeof parsed.cursorLag === 'boolean' ? parsed.cursorLag : DEFAULT_SETTINGS.cursorLag,
+      hardcoreMode:
+        typeof parsed.hardcoreMode === 'boolean' ? parsed.hardcoreMode : DEFAULT_SETTINGS.hardcoreMode,
+      hardcoreLostHintShown:
+        typeof parsed.hardcoreLostHintShown === 'boolean'
+          ? parsed.hardcoreLostHintShown
+          : DEFAULT_SETTINGS.hardcoreLostHintShown,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
