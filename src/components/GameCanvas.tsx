@@ -124,6 +124,12 @@ const TAC_DIALOGUE_LINES = [
 const TAC_GUIDE_CHOICE_STEP = 4;
 const TAC_AFTER_CHOICE_STEP = 5;
 
+const TAC_HARDCORE_DIALOGUE_LINES = [
+  'chào, tác giả đây!',
+  'chế độ khó thực sự rất khó...',
+  'NÊN CHƠI VUI VẺ NHÉ!',
+];
+
 const AC_DIALOGUE_LINES = [
   '**muahahaha!!**',
   'giúp ta lấy chữ **"t"** rồi đặt ở phía trước đi~!',
@@ -1130,6 +1136,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       offsetX: number;
       offsetY: number;
       isTone: boolean;
+      chargeTimer: number;
     } | null;
   }>({
     tiles: createContinuousWorldTiles(),
@@ -4799,6 +4806,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               }
               if (
                 s.hcMagnetTarget &&
+                s.hcMagnetTarget.chargeTimer >= 1.0 &&
                 ((s.hcMagnetTarget.tileId === a.id && s.hcMagnetTarget.anchorId === b.id) ||
                   (s.hcMagnetTarget.tileId === b.id && s.hcMagnetTarget.anchorId === a.id))
               ) {
@@ -4879,9 +4887,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
           }
 
-          // Hardcore Mode partner-anchored magnetic snap (tracks moving anchor live every substep)
+          // Hardcore Mode partner-anchored magnetic snap (1s telegraph charge before pulling; cancels if player moves away)
           if (hardcoreModeRef.current && !s.tacCutscene && !s.room1GateCutscene) {
             const MAGNET_RADIUS = 34;
+            const MAGNET_DELAY = 1.0;
             const LOCK_DIST = 4;
 
             const curMag = s.hcMagnetTarget;
@@ -4892,6 +4901,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               if (
                 mt &&
                 an &&
+                mt.id !== s.drag?.tileId &&
+                an.id !== s.drag?.tileId &&
                 !playerIds.has(mt.id) &&
                 !panicIds?.has(mt.id) &&
                 !panicIds?.has(an.id) &&
@@ -5044,6 +5055,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   offsetX: best.offsetX,
                   offsetY: best.offsetY,
                   isTone: best.isTone,
+                  chargeTimer: 0,
                 };
               }
             }
@@ -5055,6 +5067,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               if (
                 !mt ||
                 !an ||
+                mt.id === s.drag?.tileId ||
+                an.id === s.drag?.tileId ||
                 playerIds.has(mt.id) ||
                 panicIds?.has(mt.id) ||
                 panicIds?.has(an.id) ||
@@ -5065,27 +5079,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 const targetX = an.x + mag.offsetX;
                 const targetY = an.y + mag.offsetY;
                 const dist = Math.hypot(targetX - mt.x, targetY - mt.y);
-                if (dist <= LOCK_DIST) {
-                  mt.x = targetX;
-                  mt.y = targetY;
-                  mt.flyVx = 0;
-                  mt.flyVy = 0;
-                  mt.z = 0;
-                  mt.scale = 1.09;
-                  clampBilliardWalls(mt, tileZones.get(mt.id) ?? 'room1');
-                  if (mag.isTone) {
-                    soundFX.playSnapTone();
-                  } else {
-                    soundFX.playDrop(true);
-                  }
+                if (dist > MAGNET_RADIUS + 14) {
                   s.hcMagnetTarget = null;
                 } else {
-                  const pull = 1 - Math.exp(-8.5 * subDt);
-                  mt.x += (targetX - mt.x) * pull;
-                  mt.y += (targetY - mt.y) * pull;
-                  mt.flyVx = (mt.flyVx ?? 0) * Math.exp(-10 * subDt);
-                  mt.flyVy = (mt.flyVy ?? 0) * Math.exp(-10 * subDt);
-                  clampBilliardWalls(mt, tileZones.get(mt.id) ?? 'room1');
+                  mag.chargeTimer += subDt;
+                  if (mag.chargeTimer >= MAGNET_DELAY) {
+                    if (dist <= LOCK_DIST) {
+                      mt.x = targetX;
+                      mt.y = targetY;
+                      mt.flyVx = 0;
+                      mt.flyVy = 0;
+                      mt.z = 0;
+                      mt.scale = 1.09;
+                      clampBilliardWalls(mt, tileZones.get(mt.id) ?? 'room1');
+                      if (mag.isTone) {
+                        soundFX.playSnapTone();
+                      } else {
+                        soundFX.playDrop(true);
+                      }
+                      s.hcMagnetTarget = null;
+                    } else {
+                      const pull = 1 - Math.exp(-8.5 * subDt);
+                      mt.x += (targetX - mt.x) * pull;
+                      mt.y += (targetY - mt.y) * pull;
+                      mt.flyVx = (mt.flyVx ?? 0) * Math.exp(-10 * subDt);
+                      mt.flyVy = (mt.flyVy ?? 0) * Math.exp(-10 * subDt);
+                      clampBilliardWalls(mt, tileZones.get(mt.id) ?? 'room1');
+                    }
+                  }
                 }
               }
             }
@@ -6541,6 +6562,88 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         drawQLetterCaption(ctx, qTileRoom1, cfg, s.drag?.tileId === qTileRoom1.id);
       }
 
+      // Hardcore magnet 1s telegraph symbol + countdown ring before pulling
+      if (
+        hardcoreModeRef.current &&
+        s.hcMagnetTarget &&
+        !s.tacCutscene &&
+        !s.room1GateCutscene
+      ) {
+        const mag = s.hcMagnetTarget;
+        const mt = s.tiles.find((t) => t.id === mag.tileId);
+        const an = s.tiles.find((t) => t.id === mag.anchorId);
+        if (mt && an) {
+          const mtH = getTileTopHeight(mt.char, cfg);
+          const mtCx = mt.vx + cfg.tileSize * 0.5;
+          const mtCy = mt.vy - mt.z + mtH * 0.5;
+          const slotX = an.vx + mag.offsetX;
+          const slotY = an.vy - an.z + mag.offsetY;
+          const slotCx = slotX + cfg.tileSize * 0.5;
+          const slotCy = slotY + mtH * 0.5;
+          const progress = Math.max(0, Math.min(1, mag.chargeTimer / 1.0));
+          const pulling = progress >= 1;
+          const midX = (mtCx + slotCx) * 0.5;
+          const midY = Math.min(mtCy, slotCy) - 18;
+          const pulse = 1 + Math.sin(timeSec * (pulling ? 20 : 12)) * 0.08;
+
+          ctx.save();
+          // Dashed attraction line between tile and target slot
+          ctx.beginPath();
+          ctx.setLineDash([5, 4]);
+          ctx.lineDashOffset = -timeSec * (pulling ? 42 : 20);
+          ctx.moveTo(mtCx, mtCy);
+          ctx.lineTo(slotCx, slotCy);
+          ctx.strokeStyle = pulling ? '#ff2a3c' : `rgba(239, 38, 53, ${0.55 + progress * 0.4})`;
+          ctx.lineWidth = pulling ? 3 : 2.2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Subtle dashed slot preview outline at destination
+          ctx.strokeStyle = `rgba(239, 38, 53, ${0.35 + progress * 0.45})`;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(slotX + 3, slotY + 3, cfg.tileSize - 6, mtH - 6);
+          ctx.setLineDash([]);
+
+          // Badge with countdown ring and U-shaped magnet glyph
+          ctx.translate(midX, midY);
+          ctx.scale(pulse, pulse);
+
+          const r = 14;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fillStyle = '#1b0709';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = 'rgba(255, 224, 224, 0.32)';
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, r, -Math.PI * 0.5, -Math.PI * 0.5 + progress * Math.PI * 2);
+          ctx.strokeStyle = pulling ? '#ff2a3c' : '#ff5261';
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          // U-shaped magnet icon
+          ctx.strokeStyle = '#fff0f0';
+          ctx.lineWidth = 2.6;
+          ctx.lineCap = 'butt';
+          ctx.beginPath();
+          ctx.moveTo(-5, -5.5);
+          ctx.lineTo(-5, 0.5);
+          ctx.arc(0, 0.5, 5, Math.PI, 0, true);
+          ctx.lineTo(5, -5.5);
+          ctx.stroke();
+          // Red pole tips
+          ctx.fillStyle = '#ff384a';
+          ctx.fillRect(-6.4, -6.5, 2.8, 3);
+          ctx.fillRect(3.6, -6.5, 2.8, 3);
+
+          ctx.restore();
+        }
+      }
+
       const minBubbleTopY = s.cameraY + 12;
       beginSpeechBubbleFrame();
       if (!s.tacCutscene && !s.room1GateCutscene) {
@@ -6804,14 +6907,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const tacTilesForBubble = s.tacCutscene.tileIds
           .map((id) => s.tiles.find((t) => t.id === id))
           .filter((t): t is LetterTile => Boolean(t));
+        const activeTacLines = hardcoreModeRef.current
+          ? TAC_HARDCORE_DIALOGUE_LINES
+          : TAC_DIALOGUE_LINES;
         const tacLine =
-          TAC_DIALOGUE_LINES[Math.min(TAC_DIALOGUE_LINES.length - 1, s.tacCutscene.step)];
+          activeTacLines[Math.min(activeTacLines.length - 1, s.tacCutscene.step)];
         if (s.tacCutscene.pendingGuideResume) {
           s.tacCutscene.prevRect = null;
           s.tacCutscene.nextRect = null;
           s.tacCutscene.yesRect = null;
           s.tacCutscene.noRect = null;
-        } else if (s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP) {
+        } else if (!hardcoreModeRef.current && s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP) {
           const hoveredControl =
             s.tacCutscene.hoveredArrow === 'prev' ||
             s.tacCutscene.hoveredArrow === 'yes' ||
@@ -6839,7 +6945,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             cfg,
             tacLine,
             s.tacCutscene.step,
-            TAC_DIALOGUE_LINES.length,
+            activeTacLines.length,
             Math.min(1, s.tacCutscene.dimAnim * 1.4),
             s.tacCutscene.hoveredArrow === 'prev' || s.tacCutscene.hoveredArrow === 'next'
               ? s.tacCutscene.hoveredArrow
@@ -7335,7 +7441,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const s = stateRef.current;
     if (!s.tacCutscene) return;
     s.hoveredTileId = null;
-    if (s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP && !s.tacCutscene.pendingGuideResume) {
+    if (
+      !hardcoreModeRef.current &&
+      s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP &&
+      !s.tacCutscene.pendingGuideResume
+    ) {
       s.tacCutscene.hoveredArrow = inChoiceRect(s.tacCutscene.yesRect, wx, wy)
         ? 'yes'
         : inChoiceRect(s.tacCutscene.noRect, wx, wy)
@@ -7611,7 +7721,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     // Lock all gameplay while "tác" spotlight cutscene is active; only navigate dialogue controls
     if (s.tacCutscene) {
-      if (s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP && !s.tacCutscene.pendingGuideResume) {
+      const activeTacLines = hardcoreModeRef.current
+        ? TAC_HARDCORE_DIALOGUE_LINES
+        : TAC_DIALOGUE_LINES;
+      if (
+        !hardcoreModeRef.current &&
+        s.tacCutscene.step === TAC_GUIDE_CHOICE_STEP &&
+        !s.tacCutscene.pendingGuideResume
+      ) {
         if (inChoiceRect(s.tacCutscene.yesRect, wx, wy)) {
           s.tacCutscene.hoveredArrow = null;
           s.tacCutscene.pendingGuideResume = true;
@@ -7633,7 +7750,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.tacCutscene.step -= 1;
         soundFX.playDialoguePage();
       } else if (inChoiceRect(s.tacCutscene.nextRect, wx, wy)) {
-        if (s.tacCutscene.step < TAC_DIALOGUE_LINES.length - 1) {
+        if (s.tacCutscene.step < activeTacLines.length - 1) {
           s.tacCutscene.step += 1;
           soundFX.playDialoguePage();
         } else {
