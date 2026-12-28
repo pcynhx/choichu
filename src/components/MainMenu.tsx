@@ -19,7 +19,7 @@ import {
   sketchRect,
 } from '../utils/sketchDraw';
 import { soundFX } from '../utils/sound';
-import { getTargetCanvasDpr, isMobilePerformanceMode } from '../utils/theme';
+import { getTargetCanvasDpr, isHardcoreMode, isMobilePerformanceMode } from '../utils/theme';
 import { clientToElementLocal, getStageSize } from '../utils/viewport';
 import {
   getVirtualCursorCoords,
@@ -540,8 +540,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [confirmLevelSelect, setConfirmLevelSelect] = useState<1 | 2 | 3 | 4 | null>(null);
   const [hintRevealed, setHintRevealed] = useState(false);
   const [playDropped, setPlayDropped] = useState(false);
+  const [playBtnKey, setPlayBtnKey] = useState(0);
   const [puzzleSolved, setPuzzleSolved] = useState(() => hasSavedGame);
   const [fallBoilStep, setFallBoilStep] = useState(0);
+  const prevHardcoreRef = useRef(hardcoreMode);
 
   const page1Ref = useRef<HTMLDivElement | null>(null);
   const page2Ref = useRef<HTMLDivElement | null>(null);
@@ -576,6 +578,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     vy: number;
   }>({ active: false, prevX: 0, prevY: 0, vx: 0, vy: 0 });
   const hoveredIdRef = useRef<string | null>(null);
+  const hoverCooldownRef = useRef<Map<string, number>>(new Map());
+  const hcLogoBoxRef = useRef<HTMLDivElement | null>(null);
+  const hcLogoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastHoverPointerTypeRef = useRef<string | null>(null);
   const dragPointerTypeRef = useRef<string>('mouse');
   const dragRef = useRef<{
@@ -626,10 +631,46 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     };
   }, []);
 
+  const prevHasSavedRef = useRef(hasSavedGame);
+
   useEffect(() => {
-    if (hardcoreMode) {
+    const modeChanged = prevHardcoreRef.current !== hardcoreMode;
+    const savedChanged = prevHasSavedRef.current !== hasSavedGame;
+    prevHardcoreRef.current = hardcoreMode;
+    prevHasSavedRef.current = hasSavedGame;
+
+    if (modeChanged || hardcoreMode || savedChanged) {
+      if (solveTimerRef.current !== null) window.clearTimeout(solveTimerRef.current);
+      if (ejectTimerRef.current !== null) window.clearTimeout(ejectTimerRef.current);
+      dragRef.current = null;
+      c2EjectAnimRef.current = null;
+      const freshPieces = createLogoPieces();
+      if (hasSavedGameRef.current) {
+        const c2 = freshPieces.find((p) => p.id === 'm-c2');
+        if (c2) {
+          c2.x = C1_POS.x;
+          c2.y = C1_POS.y;
+        }
+      }
+      piecesRef.current = freshPieces;
+      pieceVelRef.current.clear();
+      hoverCooldownRef.current.clear();
+      c1DropRef.current = { active: false, elapsed: 0, done: hasSavedGameRef.current };
+      c1DropPrevRef.current.active = false;
+      stickerPeelElapsedRef.current = 0;
+      c2UnlockedBounceRef.current = false;
+      hintAnimRef.current = 0;
+      wordOutlineAnimRef.current = hasSavedGameRef.current ? 1 : 0;
+      hintRevealedRef.current = false;
+      puzzleSolvedRef.current = hasSavedGameRef.current;
       setPlayDropped(false);
+      setPlayBtnKey((k) => k + 1);
+      setHintRevealed(false);
+      setPuzzleSolved(hasSavedGameRef.current);
       hcExitTapsRef.current = 0;
+    }
+
+    if (hardcoreMode) {
       return;
     }
     const canvas = canvasRef.current;
@@ -734,6 +775,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               p.squashVel = -1.1;
             } else {
               p.velY = 0;
+              hoverCooldownRef.current.set(p.id, timeSec + 0.35);
             }
           }
         }
@@ -759,8 +801,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         const ease = 1 - Math.pow(1 - p, 3);
         c2Piece.x = eject.startX + (eject.targetX - eject.startX) * ease;
         c2Piece.y = eject.startY + (eject.targetY - eject.startY) * ease;
-        if (p >= 1) c2EjectAnimRef.current = null;
+        if (p >= 1) {
+          c2EjectAnimRef.current = null;
+          hoverCooldownRef.current.set('m-c2', timeSec + 0.35);
+        }
       }
+
+      const canHoverHitPiece = (p: LogoPiece, lx: number, ly: number) => {
+        const ms = p.isTilde && uTile ? uTile : p;
+        const ejectActive = p.id === 'm-c2' && c2EjectAnimRef.current !== null;
+        if (ejectActive || ms.bounceY < -1.2 || Math.abs(ms.velY) > 14) {
+          return false;
+        }
+        const top = p.hovered
+          ? Math.min(p.y - 6, p.y + ms.bounceY - ms.hoverOffset - 6)
+          : p.y + ms.bounceY - 6;
+        const bottom = p.hovered
+          ? Math.max(p.y + p.h + p.depth + 4, p.y + ms.bounceY + p.h + p.depth + 4)
+          : p.y + ms.bounceY + p.h + p.depth + 4;
+        return lx >= p.x - 4 && lx <= p.x + p.w + 4 && ly >= top && ly <= bottom;
+      };
 
       // Keep dragged logo piece and hover state locked to the lagged fake cursor every frame
       const vc = getVirtualCursorCoords();
@@ -781,13 +841,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           let hit: LogoPiece | null = null;
           for (const id of ['m-author', 'm-c2']) {
             const topPiece = pieces.find((p) => p.id === id);
-            if (
-              topPiece &&
-              lx >= topPiece.x - 4 &&
-              lx <= topPiece.x + topPiece.w + 4 &&
-              ly >= topPiece.y + topPiece.bounceY - topPiece.hoverOffset - 6 &&
-              ly <= topPiece.y + topPiece.bounceY - topPiece.hoverOffset + topPiece.h + topPiece.depth + 4
-            ) {
+            if (topPiece && canHoverHitPiece(topPiece, lx, ly)) {
               hit = topPiece;
               break;
             }
@@ -797,24 +851,23 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               const p = pieces[i];
               if (p.id === 'm-c2' || p.id === 'm-author') continue;
               if (p.id === 'm-c1' && c1DetachedNow) continue;
-              if (
-                lx >= p.x - 4 &&
-                lx <= p.x + p.w + 4 &&
-                ly >= p.y + p.bounceY - p.hoverOffset - 6 &&
-                ly <= p.y + p.bounceY - p.hoverOffset + p.h + p.depth + 4
-              ) {
+              if (canHoverHitPiece(p, lx, ly)) {
                 hit = p;
                 break;
               }
             }
           }
           if (hit && hoveredIdRef.current !== hit.id) {
-            triggerPieceBounce(hit, 0.25);
-            if (hit.linkedId) {
-              const linked = pieces.find((p) => p.id === hit!.linkedId);
-              if (linked) triggerPieceBounce(linked, 0.25);
+            const cooldownUntil = hoverCooldownRef.current.get(hit.id) ?? 0;
+            if (timeSec >= cooldownUntil) {
+              triggerPieceBounce(hit, 0.25);
+              if (hit.linkedId) {
+                const linked = pieces.find((p) => p.id === hit!.linkedId);
+                if (linked) triggerPieceBounce(linked, 0.25);
+              }
+              hoverCooldownRef.current.set(hit.id, timeSec + 0.28);
+              soundFX.playMenuTick(hit.seed % 5);
             }
-            soundFX.playMenuTick(hit.seed % 5);
           }
           hoveredIdRef.current = hit?.id ?? null;
           for (const p of pieces) {
@@ -1210,20 +1263,29 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     };
   };
 
-  const findPieceAt = (lx: number, ly: number): LogoPiece | null => {
+  const findPieceAt = (lx: number, ly: number, allowAirborne = false): LogoPiece | null => {
     const pieces = piecesRef.current;
+    const uTile = pieces.find((p) => p.id === 'm-u');
     const c1Detached = hintRevealedRef.current || puzzleSolvedRef.current;
+    const matchesPiece = (p: LogoPiece) => {
+      const ms = p.isTilde && uTile ? uTile : p;
+      const ejectActive = p.id === 'm-c2' && c2EjectAnimRef.current !== null;
+      if (!allowAirborne && (ejectActive || ms.bounceY < -1.2 || Math.abs(ms.velY) > 14)) {
+        return false;
+      }
+      const top = p.hovered
+        ? Math.min(p.y - 6, p.y + ms.bounceY - ms.hoverOffset - 6)
+        : p.y + ms.bounceY - (allowAirborne ? ms.hoverOffset : 0) - 6;
+      const bottom = p.hovered
+        ? Math.max(p.y + p.h + p.depth + 4, p.y + ms.bounceY + p.h + p.depth + 4)
+        : p.y + ms.bounceY - (allowAirborne ? ms.hoverOffset : 0) + p.h + p.depth + 4;
+      return lx >= p.x - 4 && lx <= p.x + p.w + 4 && ly >= top && ly <= bottom;
+    };
     // Check m-author first, then m-c2 since they render on the highest layers
     const topIds = ['m-author', 'm-c2'];
     for (const id of topIds) {
       const topPiece = pieces.find((p) => p.id === id);
-      if (
-        topPiece &&
-        lx >= topPiece.x - 4 &&
-        lx <= topPiece.x + topPiece.w + 4 &&
-        ly >= topPiece.y + topPiece.bounceY - topPiece.hoverOffset - 6 &&
-        ly <= topPiece.y + topPiece.bounceY - topPiece.hoverOffset + topPiece.h + topPiece.depth + 4
-      ) {
+      if (topPiece && matchesPiece(topPiece)) {
         return topPiece;
       }
     }
@@ -1231,12 +1293,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       const p = pieces[i];
       if (p.id === 'm-c2' || p.id === 'm-author') continue;
       if (p.id === 'm-c1' && c1Detached) continue;
-      if (
-        lx >= p.x - 4 &&
-        lx <= p.x + p.w + 4 &&
-        ly >= p.y + p.bounceY - p.hoverOffset - 6 &&
-        ly <= p.y + p.bounceY - p.hoverOffset + p.h + p.depth + 4
-      ) {
+      if (matchesPiece(p)) {
         return p;
       }
     }
@@ -1258,15 +1315,20 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     }
 
     lastHoverPointerTypeRef.current = e.pointerType;
-    const hit = findPieceAt(lx, ly);
+    const hit = findPieceAt(lx, ly, false);
+    const nowSec = performance.now() / 1000;
 
     if (hit && hoveredIdRef.current !== hit.id) {
-      triggerPieceBounce(hit, 0.25);
-      if (hit.linkedId) {
-        const linked = piecesRef.current.find((p) => p.id === hit.linkedId);
-        if (linked) triggerPieceBounce(linked, 0.25);
+      const cooldownUntil = hoverCooldownRef.current.get(hit.id) ?? 0;
+      if (nowSec >= cooldownUntil) {
+        triggerPieceBounce(hit, 0.25);
+        if (hit.linkedId) {
+          const linked = piecesRef.current.find((p) => p.id === hit.linkedId);
+          if (linked) triggerPieceBounce(linked, 0.25);
+        }
+        hoverCooldownRef.current.set(hit.id, nowSec + 0.28);
+        soundFX.playMenuTick(hit.seed % 5);
       }
-      soundFX.playMenuTick(hit.seed % 5);
     }
     hoveredIdRef.current = hit?.id ?? null;
 
@@ -1301,7 +1363,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     lastHoverPointerTypeRef.current = e.pointerType;
     const { lx, ly } = toLogical(e.clientX, e.clientY, e.pointerType);
-    const hit = findPieceAt(lx, ly);
+    const hit = findPieceAt(lx, ly, true);
     if (!hit) return;
 
     if (hit.id === 'm-c2' && hintRevealedRef.current && !puzzleSolvedRef.current) {
@@ -1463,6 +1525,139 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     }, 140);
     return () => window.clearInterval(id);
   }, [playDropped, boilOn]);
+
+  // Low-res pixelated canvas renderer for Hardcore Mode menu hero logo ("CHƠI CHỮ / hảdcỏe mode")
+  useEffect(() => {
+    if (!hardcoreMode) return;
+    const box = hcLogoBoxRef.current;
+    const canvas = hcLogoCanvasRef.current;
+    if (!box || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const renderHcLogo = () => {
+      const w = Math.max(120, box.clientWidth);
+      const h = Math.max(80, box.clientHeight);
+      const dpr = getTargetCanvasDpr();
+      canvas.width = Math.max(1, Math.floor(w * dpr));
+      canvas.height = Math.max(1, Math.floor(h * dpr));
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = !isHardcoreMode();
+      ctx.clearRect(0, 0, w, h);
+
+      const ww = getStageSize().width || (typeof window !== 'undefined' ? window.innerWidth : 960);
+      const titleSize = ww >= 768 ? 106 : ww >= 640 ? 84 : 52;
+      const subSize = ww >= 768 ? 36 : ww >= 640 ? 30 : 22;
+      const gapY = ww >= 640 ? 12 : 8;
+
+      const titleH = titleSize * 1.06;
+      const totalH = titleH + gapY + subSize;
+      const topY = (h - totalH) * 0.5;
+      const titleY = topY + titleH * 0.52;
+      const subY = topY + titleH + gapY + subSize * 0.46;
+
+      // 1) "CHƠI CHỮ" in Oi serif
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `400 ${titleSize}px "Oi", serif`;
+      const letters: Array<{ ch: string; red: boolean; idx: number }> = [
+        { ch: 'C', red: true, idx: 0 },
+        { ch: 'H', red: true, idx: 1 },
+        { ch: 'Ơ', red: true, idx: 2 },
+        { ch: 'I', red: true, idx: 3 },
+        { ch: ' ', red: false, idx: 4 },
+        { ch: 'C', red: false, idx: 1 },
+        { ch: 'H', red: false, idx: 2 },
+        { ch: 'Ữ', red: false, idx: 3 },
+      ];
+      const spacing = Math.round(titleSize * 0.045);
+      const widths = letters.map((l) => ctx.measureText(l.ch).width + spacing);
+      const totalTitleW = widths.reduce((a, b) => a + b, 0) - spacing;
+      let cursorX = w * 0.5 - totalTitleW * 0.5;
+      const shadowDx = boilOn ? (boilFrame === 1 ? 2.5 : boilFrame === 2 ? -2.5 : 0) : 0;
+      const shadowDy = boilOn ? (boilFrame === 2 ? 5 : 6) : 6;
+
+      for (let i = 0; i < letters.length; i++) {
+        const item = letters[i];
+        const cw = widths[i] - spacing;
+        const cx = cursorX + cw * 0.5;
+        cursorX += widths[i];
+        if (item.ch === ' ') continue;
+
+        const p = (boilFrame + item.idx) % 3;
+        const rotDeg = !boilOn
+          ? 0
+          : item.red
+            ? p === 1 ? -2.4 : p === 2 ? 2.2 : -0.6
+            : p === 1 ? 2.2 : p === 2 ? -2.3 : 0.6;
+        const dy = !boilOn ? 0 : p === 1 ? (item.red ? -1 : 1) : p === 2 ? (item.red ? 1 : -1) : 0;
+        const sc = !boilOn ? 1 : p === 1 ? (item.red ? 1.02 : 0.985) : p === 2 ? (item.red ? 0.985 : 1.02) : 1.004;
+
+        ctx.save();
+        ctx.translate(cx, titleY + dy);
+        ctx.rotate((rotDeg * Math.PI) / 180);
+        ctx.scale(sc, sc);
+        ctx.fillStyle = '#8f0c18';
+        ctx.fillText(item.ch, shadowDx, shadowDy);
+        ctx.fillStyle = item.red ? '#ff2334' : '#f6f1f1';
+        ctx.fillText(item.ch, 0, 0);
+        ctx.restore();
+      }
+
+      // 2) "hảdcỏe mode" in Protest Revolution
+      ctx.font = `400 ${subSize}px "Protest Revolution", cursive, sans-serif`;
+      const subChars = Array.from('hảdcỏe mode');
+      const subTrack = Math.round(subSize * 0.08);
+      const subWidths = subChars.map((ch) =>
+        ch === ' ' ? subSize * 0.38 : ctx.measureText(ch).width + subTrack
+      );
+      const totalSubW = subWidths.reduce((a, b) => a + b, 0) - subTrack;
+      let subX = w * 0.5 - totalSubW * 0.5;
+      const subShadowDx = boilOn ? (boilFrame === 1 ? 1.5 : boilFrame === 2 ? -1.5 : 0) : 0;
+
+      for (let i = 0; i < subChars.length; i++) {
+        const ch = subChars[i];
+        const sw = ch === ' ' ? subSize * 0.38 : subWidths[i] - subTrack;
+        const cx = subX + sw * 0.5;
+        subX += subWidths[i];
+        if (ch === ' ') continue;
+
+        const p = (boilFrame + i) % 3;
+        const rotDeg = !boilOn ? 0 : p === 1 ? -2 : p === 2 ? 1.9 : -0.45;
+        const sc = !boilOn ? 1 : p === 1 ? 1.02 : p === 2 ? 0.98 : 1.005;
+
+        ctx.save();
+        ctx.translate(cx, subY);
+        ctx.rotate((rotDeg * Math.PI) / 180);
+        ctx.scale(sc, sc);
+        ctx.fillStyle = '#5a060f';
+        ctx.fillText(ch, subShadowDx, 3);
+        ctx.fillStyle = '#ff2334';
+        ctx.fillText(ch, 0, 0);
+        ctx.restore();
+      }
+    };
+
+    renderHcLogo();
+    let cancelled = false;
+    void document.fonts?.ready?.then(() => {
+      if (!cancelled) renderHcLogo();
+    });
+    const onFontsLoaded = () => {
+      if (!cancelled) renderHcLogo();
+    };
+    document.fonts?.addEventListener?.('loadingdone', onFontsLoaded);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(renderHcLogo) : null;
+    ro?.observe(box);
+    window.addEventListener('resize', renderHcLogo);
+    return () => {
+      cancelled = true;
+      document.fonts?.removeEventListener?.('loadingdone', onFontsLoaded);
+      ro?.disconnect();
+      window.removeEventListener('resize', renderHcLogo);
+    };
+  }, [hardcoreMode, boilFrame, boilOn]);
 
   // Real horizontal directional blur during Home <-> Levels slide transition
   useEffect(() => {
@@ -1654,64 +1849,63 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         />
 
         {hardcoreMode ? (
-          <div className="relative z-10 flex-1 w-full max-w-[960px] min-h-0 max-h-[320px] flex items-center justify-center px-4">
-            <h1
-              className="font-oi text-center text-[52px] sm:text-[84px] md:text-[106px] leading-[1.06] text-[#f6f1f1] tracking-wider select-none"
-              style={{
-                textShadow: boilOn
-                  ? boilFrame === 1
-                    ? '1.5px 6px 0 #8f0c18'
-                    : boilFrame === 2
-                      ? '-1.5px 5px 0 #8f0c18'
-                      : '0 6px 0 #8f0c18'
-                  : '0 6px 0 #8f0c18',
-              }}
+          <div className="relative z-10 flex-1 w-full max-w-[960px] min-h-0 max-h-[320px] flex flex-col items-center justify-center gap-2 sm:gap-3 px-4 hc-logo-twitch">
+            <div
+              ref={hcLogoBoxRef}
+              className="relative flex flex-col items-center justify-center gap-2 sm:gap-3 px-6 py-4"
             >
-              <span className="text-[#ff2334] inline-block whitespace-nowrap">
-                {(['C', 'H', 'Ơ', 'I'] as const).map((ch, idx) => {
-                  const p = (boilFrame + idx) % 3;
-                  const tf = !boilOn
-                    ? undefined
-                    : p === 1
-                      ? 'rotate(-1.7deg) scale(1.015)'
-                      : p === 2
-                        ? 'rotate(1.6deg) scale(0.988)'
-                        : 'rotate(-0.4deg) scale(1.004)';
-                  return (
-                    <span
-                      key={idx}
-                      className="inline-block origin-center"
-                      style={{ transform: tf }}
-                    >
+              {/* Low-res pixelated Hardcore title canvas visually overlays the layout box */}
+              <canvas
+                ref={hcLogoCanvasRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 w-full h-full block"
+              />
+
+              {/* Chromatic glitch afterimage that briefly slices across the logo */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 sm:gap-3 hc-logo-ghost select-none"
+              >
+                <div className="font-oi text-center text-[52px] sm:text-[84px] md:text-[106px] leading-[1.06] tracking-wider text-[#ff2334] whitespace-nowrap">
+                  CHƠI CHỮ
+                </div>
+                <div className="font-protest-revolution text-center text-[22px] sm:text-[30px] md:text-[36px] leading-none tracking-[0.08em] text-[#f6f1f1] whitespace-nowrap">
+                  hảdcỏe mode
+                </div>
+              </div>
+
+              <h1
+                className="relative font-oi text-center text-[52px] sm:text-[84px] md:text-[106px] leading-[1.06] tracking-wider select-none pointer-events-none"
+              >
+                <span className="text-transparent inline-block whitespace-nowrap">
+                  {(['C', 'H', 'Ơ', 'I'] as const).map((ch, idx) => (
+                    <span key={idx} className="inline-block origin-center">
                       {ch}
                     </span>
-                  );
-                })}
-              </span>{' '}
-              <span className="inline-block whitespace-nowrap">
-                {(['C', 'H', 'Ữ'] as const).map((ch, idx) => {
-                  const p = (boilFrame + idx + 1) % 3;
-                  const tf = !boilOn
-                    ? undefined
-                    : p === 1
-                      ? 'rotate(1.6deg) scale(0.988)'
-                      : p === 2
-                        ? 'rotate(-1.6deg) scale(1.014)'
-                        : 'rotate(0.45deg) scale(1.002)';
-                  return (
+                  ))}
+                </span>{' '}
+                <span className="text-transparent inline-block whitespace-nowrap">
+                  {(['C', 'H', 'Ữ'] as const).map((ch, idx) => (
                     <span
                       key={idx}
                       role={ch === 'Ữ' ? 'presentation' : undefined}
                       onClick={ch === 'Ữ' ? handleSecretExitTap : undefined}
-                      className="inline-block origin-center"
-                      style={{ transform: tf }}
+                      className={`inline-block origin-center ${
+                        ch === 'Ữ' ? 'pointer-events-auto' : ''
+                      }`}
                     >
                       {ch}
                     </span>
-                  );
-                })}
-              </span>
-            </h1>
+                  ))}
+                </span>
+              </h1>
+              <div
+                aria-hidden="true"
+                className="relative font-protest-revolution text-center text-[22px] sm:text-[30px] md:text-[36px] leading-none tracking-[0.08em] text-transparent select-none pointer-events-none"
+              >
+                hảdcỏe mode
+              </div>
+            </div>
           </div>
         ) : (
           <div
@@ -1745,6 +1939,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             ) : (
               <div className="relative min-w-[156px] sm:min-w-[184px] h-[52px] sm:h-[56px] flex items-center justify-center">
                 <motion.div
+                  key={playBtnKey}
                   initial={false}
                   animate={
                     playDropped
@@ -1948,7 +2143,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            className="fixed inset-0 bg-[#fffef8]/85 flex items-center justify-center p-4 z-40"
+            className="fixed inset-0 bg-[#fffef8]/85 flex items-center justify-center p-4 z-[60]"
             onClick={() => {
               soundFX.playModalToggle(false);
               setShowRestartConfirm(false);
@@ -2060,7 +2255,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            className="fixed inset-0 bg-[#fffef8]/85 flex items-center justify-center p-4 z-40"
+            className="fixed inset-0 bg-[#fffef8]/85 flex items-center justify-center p-4 z-[60]"
             onClick={() => {
               soundFX.playModalToggle(false);
               setConfirmLevelSelect(null);

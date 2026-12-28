@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { useMotionBlurEnabled } from '../utils/motionBlur';
@@ -130,7 +130,10 @@ export const SketchFrame: React.FC<SketchFrameProps> = ({
   const effWobble = boilOn ? Math.max(2.1, wobble * 2.45) : wobble * 0.85;
   const pad = 2;
   const frameSeed = seed + boilFrame * 37;
-  const paths = buildSketchRectPaths(size.w, size.h, pad, frameSeed, effWobble);
+  const paths = useMemo(
+    () => buildSketchRectPaths(size.w, size.h, pad, frameSeed, effWobble),
+    [size.w, size.h, pad, frameSeed, effWobble]
+  );
   const allowOverflow = className.includes('overflow-visible');
   const isLargeFrame = size.w > 220 || size.h > 140;
   const shadowJitterX = boilOn ? (seededRand(frameSeed + 201) - 0.5) * 1.8 : 0;
@@ -274,7 +277,11 @@ export const SketchButton: React.FC<SketchButtonProps> = ({
   const activeFrame = boilOn && fbfStep !== undefined ? fbfStep % 3 : boilFrame;
   const effWobble = boilOn ? 2.85 : 0.75;
   const pad = 1.5;
-  const paths = buildSketchRectPaths(size.w, size.h, pad, seed + activeFrame * 37, effWobble);
+  const buttonSeed = seed + activeFrame * 37;
+  const paths = useMemo(
+    () => buildSketchRectPaths(size.w, size.h, pad, buttonSeed, effWobble),
+    [size.w, size.h, pad, buttonSeed, effWobble]
+  );
   const labelShiftX = boilOn && !disabled ? (activeFrame === 1 ? -0.55 : activeFrame === 2 ? 0.55 : 0) : 0;
   const labelShiftY = boilOn && !disabled ? (activeFrame === 1 ? 0.45 : activeFrame === 2 ? -0.45 : 0) : 0;
   const labelTilt = boilOn && !disabled ? (activeFrame === 1 ? -0.75 : activeFrame === 2 ? 0.75 : 0.15) : 0;
@@ -559,12 +566,25 @@ export const SketchScrollArea: React.FC<SketchScrollAreaProps> = ({
   const scrollRatio = maxScroll > 0 ? Math.max(0, Math.min(1, metrics.scrollTop / maxScroll)) : 0;
   const thumbTop = Math.round(scrollRatio * thumbTravel);
 
-  const railPath = buildWobblySegment(11, 3, 11, trackHeight - 3, effSeed + 11, effWobble);
-  const topCapPath = buildWobblySegment(7, 3, 15, 3, effSeed + 23, effWobble * 0.6);
-  const botCapPath = buildWobblySegment(7, trackHeight - 3, 15, trackHeight - 3, effSeed + 31, effWobble * 0.6);
-  const thumbPaths = canScroll
-    ? buildSketchRectPaths(12, thumbHeight, 0.5, effSeed + 47, effWobble * 0.75)
-    : [];
+  const railPath = useMemo(
+    () => buildWobblySegment(11, 3, 11, trackHeight - 3, effSeed + 11, effWobble),
+    [trackHeight, effSeed, effWobble]
+  );
+  const topCapPath = useMemo(
+    () => buildWobblySegment(7, 3, 15, 3, effSeed + 23, effWobble * 0.6),
+    [effSeed, effWobble]
+  );
+  const botCapPath = useMemo(
+    () => buildWobblySegment(7, trackHeight - 3, 15, trackHeight - 3, effSeed + 31, effWobble * 0.6),
+    [trackHeight, effSeed, effWobble]
+  );
+  const thumbPaths = useMemo(
+    () =>
+      canScroll
+        ? buildSketchRectPaths(12, thumbHeight, 0.5, effSeed + 47, effWobble * 0.75)
+        : [],
+    [canScroll, thumbHeight, effSeed, effWobble]
+  );
 
   const updateScrollFromLocalY = (localY: number, grabOffset: number) => {
     const scrollEl = scrollRef.current;

@@ -351,7 +351,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                     <span
                       style={{ transform: `rotate(${headingTilt}deg)` }}
-                      className="inline-block translate-y-[1px]"
+                      className="hc-title inline-block translate-y-[1px]"
                     >
                       cài đặt
                     </span>
@@ -556,7 +556,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <div className="relative flex items-center justify-between gap-2.5 min-h-[48px]">
                           <span
-                            className="font-babylonica text-[26px] sm:text-[28px] leading-none text-[#fff5f5] tracking-wide translate-y-[2px]"
+                            className="font-protest-revolution text-[19px] sm:text-[21px] leading-none text-[#fff5f5] tracking-wide translate-y-[1px]"
                             style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}
                           >
                             đừng tắt cài đặt này

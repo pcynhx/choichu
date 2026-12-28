@@ -90,7 +90,7 @@ export const WordListModal: React.FC<WordListModalProps> = ({
                   <div className="flex items-baseline gap-2 text-lg sm:text-xl font-bold text-[#261810]">
                     <span
                       style={{ transform: `rotate(${headingTilt}deg)` }}
-                      className="inline-block translate-y-[1px]"
+                      className="hc-title inline-block translate-y-[1px]"
                     >
                       các từ trong màn <span className="font-num">{room}</span>
                     </span>
@@ -204,7 +204,7 @@ export const WordListModal: React.FC<WordListModalProps> = ({
                         className="h-[190px] px-3.5 py-2.5 text-[#261810] flex flex-col overflow-hidden"
                       >
                         <div className="flex items-start justify-between gap-2 shrink-0 pb-1.5 border-b border-[#261810]/15">
-                          <div className="text-[16px] font-bold leading-snug text-[#261810]">
+                          <div className="hc-title text-[16px] font-bold leading-snug text-[#261810]">
                             {selectedEntry.title}
                           </div>
                           <button

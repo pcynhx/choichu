@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
 import { WORD_DICTIONARY } from '../types/game';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { soundFX } from '../utils/sound';
+import { getStageSize } from '../utils/viewport';
 import { SketchButton } from './SketchUI';
 
 interface DictionaryBookScreenProps {
@@ -59,6 +60,20 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
   } | null>(null);
 
   const swipeStartXRef = useRef<number | null>(null);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() =>
+    getStageSize()
+  );
+
+  useEffect(() => {
+    const syncSize = () => setStageSize(getStageSize());
+    syncSize();
+    window.addEventListener('resize', syncSize);
+    window.addEventListener('orientationchange', syncSize);
+    return () => {
+      window.removeEventListener('resize', syncSize);
+      window.removeEventListener('orientationchange', syncSize);
+    };
+  }, [open]);
 
   // Strict alphabetical sorting using Vietnamese collation
   const sortedWords = useMemo(() => {
@@ -179,7 +194,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       });
     });
 
-    const PAGE_HEIGHT_BUDGET = 285;
+    const PAGE_HEIGHT_BUDGET = 245;
     let currentPageItems: StreamItem[] = [];
     let currentUsedHeight = 0;
     let wordPageNum = currentTocPageNum;
@@ -248,32 +263,35 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
     }
   }, [spreadIndex, totalSpreads]);
 
-  const goToSpread = (next: number) => {
-    const clamped = Math.max(0, Math.min(totalSpreads - 1, next));
-    if (clamped === spreadIndex || turningState) return;
+  const goToSpread = useCallback(
+    (next: number) => {
+      const clamped = Math.max(0, Math.min(totalSpreads - 1, next));
+      if (clamped === spreadIndex || turningState) return;
 
-    const dir = clamped > spreadIndex ? 1 : -1;
-    soundFX.playModalToggle(clamped > spreadIndex);
+      const dir = clamped > spreadIndex ? 1 : -1;
+      soundFX.playModalToggle(clamped > spreadIndex);
 
-    // If opening or closing front/back cover, transition directly
-    if (
-      spreadIndex === 0 ||
-      clamped === 0 ||
-      spreadIndex === backCoverSpread ||
-      clamped === backCoverSpread
-    ) {
-      setSpreadIndex(clamped);
-      return;
-    }
+      // If opening or closing front/back cover, transition directly
+      if (
+        spreadIndex === 0 ||
+        clamped === 0 ||
+        spreadIndex === backCoverSpread ||
+        clamped === backCoverSpread
+      ) {
+        setSpreadIndex(clamped);
+        return;
+      }
 
-    // Realistic paper sheet flip between open book pages
-    setTurningState({
-      fromSpread: spreadIndex,
-      toSpread: clamped,
-      dir,
-      stage: 'lifting',
-    });
-  };
+      // Realistic paper sheet flip between open book pages
+      setTurningState({
+        fromSpread: spreadIndex,
+        toSpread: clamped,
+        dir,
+        stage: 'lifting',
+      });
+    },
+    [totalSpreads, spreadIndex, turningState, backCoverSpread]
+  );
 
   const jumpToWord = (word: string) => {
     const targetPageNum = wordStartPages.get(word) ?? 2;
@@ -299,7 +317,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [open, spreadIndex, totalSpreads, goToSpread, onClose]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     swipeStartXRef.current = e.touches[0]?.clientX ?? null;
@@ -449,7 +467,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
               const idxNum = wordIndexMap.get(it.word);
               return (
                 <div key={idx} className="w-full pt-1 first:pt-0">
-                  <div className="text-[13.5px] sm:text-[15px] font-bold leading-tight text-[#261810] text-left flex items-baseline gap-1.5">
+                  <div className="hc-title text-[13.5px] sm:text-[15px] font-bold leading-tight text-[#261810] text-left flex items-baseline gap-1.5">
                     {idxNum !== undefined && (
                       <span className="font-num text-[12px] sm:text-[13px] text-[#594030]/85 select-none shrink-0">
                         {idxNum}.
@@ -494,6 +512,16 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
   };
 
   const currentSpreadPages = getSpreadPages(spreadIndex);
+  const isClosedCover = spreadIndex === 0 || spreadIndex === backCoverSpread;
+  const baseBookW = isClosedCover ? 280 : 580;
+  const baseBookH = 360;
+  const isCompactStage = stageSize.width < 640;
+  const availBookW = Math.max(160, stageSize.width - (isCompactStage ? 116 : 168));
+  const availBookH = Math.max(160, stageSize.height - (isCompactStage ? 86 : 100));
+  const bookScale = Math.max(
+    0.4,
+    Math.min(1, availBookW / (baseBookW + 24), availBookH / (baseBookH + 30))
+  );
 
   return (
     <div
@@ -538,8 +566,23 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
           <ChevronLeft className="w-5 h-5" />
         </SketchButton>
 
-        {/* Flippable Book Area */}
-        <div className="relative shrink-0 flex items-center justify-center min-h-[360px]">
+        {/* Aspect-ratio-preserving scaled Book Area */}
+        <div
+          style={{
+            width: Math.round(baseBookW * bookScale),
+            height: Math.round(baseBookH * bookScale),
+          }}
+          className="relative shrink-0"
+        >
+          <div
+            style={{
+              width: baseBookW,
+              height: baseBookH,
+              transform: `scale(${bookScale})`,
+              transformOrigin: 'top left',
+            }}
+            className="relative flex items-center justify-center"
+          >
           <AnimatePresence mode="wait" initial={false}>
             {spreadIndex === 0 ? (
               /* Closed Book Front Cover (Single page width: 280px x 360px) */
@@ -881,6 +924,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
               </motion.div>
             )}
           </AnimatePresence>
+          </div>
         </div>
 
         <SketchButton

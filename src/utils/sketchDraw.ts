@@ -8,6 +8,7 @@ import {
 } from '../engine/wordLogic';
 import { getLineBoilFrame, isLineBoilEnabled } from './lineBoil';
 import {
+  isHardcoreMode,
   isMobilePerformanceMode,
   subscribeFontStyle,
   subscribeHardcoreMode,
@@ -296,8 +297,9 @@ export function drawStaticContinuousWorld(
 ) {
   const mobilePerf = isMobilePerformanceMode();
   const boilOn = isLineBoilEnabled() && !mobilePerf;
+  const hardcore = isHardcoreMode();
   const boilFrame = mobilePerf ? 0 : getLineBoilFrame();
-  const cacheDpr = mobilePerf ? 1 : Math.min(dpr, 1.5);
+  const cacheDpr = hardcore ? dpr : mobilePerf ? 1 : Math.min(dpr, 1.5);
   let cachedContinuousWorld = cachedContinuousWorldFrames[boilFrame];
   if (
     !cachedContinuousWorld ||
@@ -312,6 +314,7 @@ export function drawStaticContinuousWorld(
     const octx = off.getContext('2d');
     if (octx) {
       octx.setTransform(cacheDpr, 0, 0, cacheDpr, 0, 0);
+      octx.imageSmoothingEnabled = !hardcore;
 
       octx.fillStyle = '#fffef8';
       octx.fillRect(0, 0, cfg.worldWidth, cfg.worldHeight);
@@ -1066,34 +1069,6 @@ export function drawWordAuraAndGlow(
     }
     ctx.restore();
   }
-}
-
-export function drawTileMotionBlur(
-  ctx: CanvasRenderingContext2D,
-  tile: LetterTile,
-  cfg: WorldConfig
-) {
-  if (tile.trail.length === 0) return;
-  const { tileSize } = cfg;
-  const faceH = getTileTopHeight(tile.char, cfg);
-  const depth = getTileDepth(tile.char, cfg);
-
-  ctx.save();
-  const count = tile.trail.length;
-  for (let i = 0; i < count; i++) {
-    const pt = tile.trail[i];
-    const progress = (i + 1) / (count + 1);
-    const alpha = progress * 0.22;
-    const dy = pt.y - pt.z;
-
-    ctx.fillStyle = `rgba(38, 24, 16, ${alpha * 0.25})`;
-    ctx.fillRect(pt.x, dy, tileSize, faceH + depth);
-
-    ctx.strokeStyle = `rgba(38, 24, 16, ${alpha * 0.6})`;
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(pt.x, dy, tileSize, faceH);
-  }
-  ctx.restore();
 }
 
 export function draw25DTileShadow(
@@ -2175,7 +2150,9 @@ export function drawRoom2GuideSignboard(
   ctx.fillText('?', badgeX, badgeY + 0.5);
 
   ctx.fillStyle = '#261810';
-  ctx.font = '700 14.5px "Mynerve", cursive';
+  ctx.font = isHardcoreMode()
+    ? '400 14.5px "Protest Revolution", Georgia, serif'
+    : '700 14.5px "Mynerve", cursive';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText('cách chơi', boardX + 40, boardY + bh / 2 + 2 + textShiftY);
@@ -4378,7 +4355,9 @@ export interface SandGrain {
 export function drawCatSandGrains(
   ctx: CanvasRenderingContext2D,
   grains: SandGrain[],
-  _alreadySorted = false
+  _alreadySorted = false,
+  viewTop = -Infinity,
+  viewBot = Infinity
 ) {
   if (grains.length === 0) return;
 
@@ -4388,7 +4367,7 @@ export function drawCatSandGrains(
   ctx.beginPath();
   for (let i = 0; i < grains.length; i++) {
     const g = grains[i];
-    if (!g.settled) continue;
+    if (!g.settled || g.y + g.size + 4 < viewTop || g.y - g.size - 2 > viewBot) continue;
     const rx = g.size * 1.45;
     ctx.moveTo(g.x + 0.8 + rx, g.y + 1.4);
     ctx.ellipse(g.x + 0.8, g.y + 1.4, rx, g.size * 0.85, 0, 0, Math.PI * 2);
@@ -4402,7 +4381,7 @@ export function drawCatSandGrains(
     ctx.beginPath();
     for (let i = 0; i < grains.length; i++) {
       const g = grains[i];
-      if (g.tone !== tone) continue;
+      if (g.tone !== tone || g.y + g.size + 2 < viewTop || g.y - g.size - 2 > viewBot) continue;
       ctx.moveTo(g.x + g.size, g.y);
       ctx.arc(g.x, g.y, g.size, 0, Math.PI * 2);
     }
@@ -4415,7 +4394,9 @@ export function drawCatSandGrains(
   ctx.beginPath();
   for (let i = 0; i < grains.length; i++) {
     const g = grains[i];
-    if (g.tone === 0 || g.size < 1.9) continue;
+    if (g.tone === 0 || g.size < 1.9 || g.y + g.size + 2 < viewTop || g.y - g.size - 2 > viewBot) {
+      continue;
+    }
     ctx.moveTo(g.x + g.size, g.y);
     ctx.arc(g.x, g.y, g.size, 0, Math.PI * 2);
   }

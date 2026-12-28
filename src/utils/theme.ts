@@ -125,7 +125,7 @@ export function mapFontForStyle(value: string): string {
   if (cached !== undefined) return cached;
 
   let result = value;
-  if (!/Emoji|Symbol|ui-sans-serif|DejaVu|Splash|Babylonica|\bOi\b/i.test(value)) {
+  if (!/Emoji|Symbol|ui-sans-serif|DejaVu|Splash|Babylonica|Protest Revolution|\bOi\b/i.test(value)) {
     const match = FONT_SHORTHAND_REGEX.exec(value);
     if (match) {
       const stylePart = match[1] ? `${match[1]} ` : '';
@@ -142,13 +142,13 @@ export function mapFontForStyle(value: string): string {
           weightToken === 'bolder' ||
           (!Number.isNaN(numWeight) && numWeight >= 700);
         if (currentHardcoreMode) {
-          result = `${stylePart}${isBold ? 700 : 400} ${sizePart} "Playfair Display", Georgia, serif`;
+          result = `${stylePart}400 ${sizePart} "Protest Revolution", Georgia, serif`;
         } else if (currentFontStyle === 'modern') {
           result = `${stylePart}${isBold ? 700 : 400} ${sizePart} "Grandstander", system-ui, sans-serif`;
         } else {
           result = isBold
-            ? `${stylePart}400 ${sizePart} "Yeseva One", "Playfair Display", Georgia, serif`
-            : `${stylePart}400 ${sizePart} "Playfair Display", Georgia, serif`;
+            ? `${stylePart}400 ${sizePart} "Yeseva One", "Protest Revolution", Georgia, serif`
+            : `${stylePart}400 ${sizePart} "Protest Revolution", Georgia, serif`;
         }
       }
     }
@@ -310,6 +310,9 @@ export function subscribeMobilePerformanceMode(cb: (active: boolean) => void): (
 
 export function getTargetCanvasDpr(): number {
   if (typeof window === 'undefined') return 1;
+  if (currentHardcoreMode) {
+    return currentMobilePerf ? 0.72 : 0.78;
+  }
   const raw = window.devicePixelRatio || 1;
   return currentMobilePerf ? 1 : Math.min(raw, 1.5);
 }

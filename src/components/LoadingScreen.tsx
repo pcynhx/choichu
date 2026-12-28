@@ -3,7 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft } from 'lucide-react';
 import { drawWithDirectionalBlur } from '../utils/motionBlur';
 import { drawHatchRect, sketchRect } from '../utils/sketchDraw';
-import { getTargetCanvasDpr } from '../utils/theme';
+import { getTargetCanvasDpr, isHardcoreMode, subscribeHardcoreMode } from '../utils/theme';
 
 interface LoadingScreenProps {
   onComplete: () => void;
@@ -210,6 +210,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
       }
     };
     window.addEventListener('resize', handleResize);
+    const unsubHardcore = subscribeHardcoreMode(handleResize);
     const ro =
       typeof ResizeObserver !== 'undefined' && container
         ? new ResizeObserver(handleResize)
@@ -330,6 +331,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
       // 4. Draw all 29 monochrome 2.5D hand-drawn letter blocks
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = !isHardcoreMode();
       ctx.clearRect(0, 0, viewW, viewH);
 
       const fontSize = Math.round(tileSize * 0.56);
@@ -406,6 +408,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
     rafId = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(rafId);
+      unsubHardcore();
       ro?.disconnect();
       window.removeEventListener('resize', handleResize);
     };

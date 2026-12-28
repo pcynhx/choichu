@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { soundFX } from '../utils/sound';
+import { getStageSize } from '../utils/viewport';
 
 interface HardcoreTransitionProps {
   active: boolean;
@@ -103,6 +104,7 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
   const [visibleChars, setVisibleChars] = useState(0);
   const [glitchFlash, setGlitchFlash] = useState(false);
   const [jitter, setJitter] = useState({ x: 0, y: 0, skew: 0 });
+  const [tearSlice, setTearSlice] = useState<{ top: number; height: number; offsetX: number } | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -111,9 +113,9 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
     setVisibleChars(0);
     setGlitchFlash(false);
     setJitter({ x: 0, y: 0, skew: 0 });
+    setTearSlice(null);
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const { width: vw, height: vh } = getStageSize();
     const ox = origin?.x ?? vw * 0.5;
     const oy = origin?.y ?? vh * 0.5;
     const rects = buildGlitchRects(vw, vh, ox, oy);
@@ -144,6 +146,7 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
     let rafId = 0;
     const timers: number[] = [];
     let cancelled = false;
+    let twitchIntervalId = 0;
 
     soundFX.playHardcoreGlitch(1.2);
 
@@ -153,6 +156,42 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
 
       // Apply dark hardcore mode immediately behind the opaque black curtain (zero delay, no flash of old menu)
       onApplyThemeRef.current?.();
+
+      // Independent erratic horror twitching & tear-slice hiccups while text is onscreen
+      twitchIntervalId = window.setInterval(() => {
+        if (cancelled) return;
+        const r = Math.random();
+        if (r < 0.24) {
+          setJitter({
+            x: (Math.random() - 0.5) * 26,
+            y: (Math.random() - 0.5) * 14,
+            skew: (Math.random() - 0.5) * 18,
+          });
+          setTearSlice({
+            top: Math.round(18 + Math.random() * 60),
+            height: Math.round(5 + Math.random() * 18),
+            offsetX: Math.round((Math.random() - 0.5) * 44),
+          });
+          if (r < 0.08) {
+            setGlitchFlash(true);
+            timers.push(
+              window.setTimeout(() => {
+                if (!cancelled) setGlitchFlash(false);
+              }, 48 + Math.random() * 45)
+            );
+          }
+        } else if (r < 0.48) {
+          setJitter({
+            x: (Math.random() - 0.5) * 5,
+            y: (Math.random() - 0.5) * 4,
+            skew: (Math.random() - 0.5) * 4,
+          });
+          setTearSlice(null);
+        } else {
+          setJitter({ x: 0, y: 0, skew: 0 });
+          setTearSlice(null);
+        }
+      }, 75);
 
       const chars = Array.from(SCARY_LINE);
       let cursor = 0;
@@ -165,12 +204,12 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
         setVisibleChars(cursor);
         soundFX.playHardcoreTextTick();
 
-        const jx = (Math.random() - 0.5) * 14;
-        const jy = (Math.random() - 0.5) * 10;
-        const sk = (Math.random() - 0.5) * 9;
+        const jx = (Math.random() - 0.5) * 18;
+        const jy = (Math.random() - 0.5) * 12;
+        const sk = (Math.random() - 0.5) * 12;
         setJitter({ x: jx, y: jy, skew: sk });
 
-        if (Math.random() < 0.2) {
+        if (Math.random() < 0.24) {
           setGlitchFlash(true);
           soundFX.playHardcoreGlitch(0.65);
           timers.push(
@@ -182,22 +221,37 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
 
         if (cursor < chars.length) {
           const isPause =
-            Math.random() < 0.22 || chars[cursor - 1] === '.' || chars[cursor - 1] === ' ';
-          const delayMs = isPause ? 120 + Math.random() * 190 : 38 + Math.random() * 88;
+            Math.random() < 0.24 || chars[cursor - 1] === '.' || chars[cursor - 1] === ' ';
+          const delayMs = isPause ? 130 + Math.random() * 210 : 34 + Math.random() * 88;
           timers.push(window.setTimeout(step, delayMs));
         } else {
-          // Linger ominously longer after the sentence finishes, then HARD CUT straight to dark hardcore UI (no fade)
+          // Linger ominously longer after the sentence finishes, double-stutter slam, then HARD CUT
           soundFX.playHardcoreGlitch(1.35);
           timers.push(
             window.setTimeout(() => {
               if (cancelled) return;
               setGlitchFlash(true);
+              setJitter({ x: -18, y: 6, skew: -14 });
+              soundFX.playHardcoreGlitch(0.95);
               timers.push(
                 window.setTimeout(() => {
-                  if (!cancelled) onCompleteRef.current();
-                }, 130)
+                  if (cancelled) return;
+                  setGlitchFlash(false);
+                  setJitter({ x: 14, y: -5, skew: 10 });
+                  timers.push(
+                    window.setTimeout(() => {
+                      if (cancelled) return;
+                      setGlitchFlash(true);
+                      timers.push(
+                        window.setTimeout(() => {
+                          if (!cancelled) onCompleteRef.current();
+                        }, 115)
+                      );
+                    }, 95)
+                  );
+                }, 70)
               );
-            }, 2600)
+            }, 2400)
           );
         }
       };
@@ -214,20 +268,34 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
         while (nextCount < rects.length && rects[nextCount].delay <= elapsed) {
           nextCount++;
         }
-        if (nextCount !== drawnCount) {
+        if (nextCount !== drawnCount || Math.random() < 0.38) {
           drawnCount = nextCount;
-          // Two-pass union silhouette: red expanded rects first, then black exact rects on top
-          // so ONLY the outer perimeter of the entire merged black region has a red border.
+          // Two-pass union silhouette: crimson expanded rects first, then black exact rects on top
+          // Plus erratic horizontal VHS tear strips and red/white corruption flashes
           ctx.clearRect(0, 0, vw, vh);
           ctx.fillStyle = '#e50914';
           for (let i = 0; i < drawnCount; i++) {
             const r = rects[i];
-            ctx.fillRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6);
+            const jitterX = Math.random() < 0.1 ? (Math.random() - 0.5) * 14 : 0;
+            ctx.fillRect(r.x - 3 + jitterX, r.y - 3, r.w + 6, r.h + 6);
           }
           ctx.fillStyle = '#000000';
           for (let i = 0; i < drawnCount; i++) {
             const r = rects[i];
             ctx.fillRect(r.x, r.y, r.w, r.h);
+          }
+          // Sudden thin horizontal tracking-tear glitches cutting across the screen
+          if (Math.random() < 0.55) {
+            const barCount = 2 + Math.floor(Math.random() * 4);
+            for (let b = 0; b < barCount; b++) {
+              const by = Math.random() * vh;
+              const bh = 2 + Math.random() * 7;
+              ctx.fillStyle =
+                Math.random() < 0.72
+                  ? 'rgba(229, 9, 20, 0.78)'
+                  : 'rgba(255, 240, 240, 0.65)';
+              ctx.fillRect(0, by, vw, bh);
+            }
           }
         }
       }
@@ -253,6 +321,7 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
+      if (twitchIntervalId) window.clearInterval(twitchIntervalId);
       timers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener('keydown', blockEvent, true);
       window.removeEventListener('wheel', blockEvent, true);
@@ -288,7 +357,7 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
         e.preventDefault();
         e.stopPropagation();
       }}
-      className="fixed inset-0 z-[999] pointer-events-auto select-none overflow-hidden"
+      className="absolute inset-0 z-[999] pointer-events-auto select-none overflow-hidden"
     >
       <canvas
         ref={canvasRef}
@@ -299,18 +368,33 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
         <div
           className="absolute inset-0 flex items-center justify-center p-6"
           style={{
-            backgroundColor: glitchFlash ? '#1c0004' : '#000000',
+            backgroundColor: glitchFlash ? '#240005' : '#000000',
           }}
         >
           {/* Subtle scanline texture */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 opacity-20"
+            className="pointer-events-none absolute inset-0 opacity-28"
             style={{
               backgroundImage:
-                'repeating-linear-gradient(0deg, rgba(255,0,20,0.12) 0px, rgba(255,0,20,0.12) 2px, transparent 2px, transparent 6px)',
+                'repeating-linear-gradient(0deg, rgba(255,0,20,0.14) 0px, rgba(255,0,20,0.14) 1px, transparent 1px, transparent 4px)',
             }}
           />
+
+          {/* Erratic horizontal tear flash */}
+          {tearSlice && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute left-0 right-0 opacity-55"
+              style={{
+                top: `${tearSlice.top}%`,
+                height: `${tearSlice.height}px`,
+                background:
+                  'linear-gradient(90deg, rgba(255,20,36,0.35), rgba(255,255,255,0.22), rgba(160,0,18,0.45))',
+                transform: `translate3d(${tearSlice.offsetX}px, 0, 0)`,
+              }}
+            />
+          )}
 
           <div
             className="relative text-center max-w-[92vw] hardcore-text-shake will-change-transform"
@@ -318,11 +402,21 @@ export const HardcoreTransition: React.FC<HardcoreTransitionProps> = ({
               transform: `translate3d(${jitter.x.toFixed(1)}px, ${jitter.y.toFixed(1)}px, 0) skewX(${jitter.skew.toFixed(1)}deg)`,
             }}
           >
+            {/* Offset chromatic ghost silhouette */}
             <span
-              className="font-splash inline-block text-[#ff1a2a] text-[38px] sm:text-[58px] md:text-[72px] leading-[1.2] tracking-wide"
+              aria-hidden="true"
+              className="font-protest-revolution pointer-events-none absolute inset-0 inline-block text-[#8c0010] opacity-75 text-[38px] sm:text-[58px] md:text-[72px] leading-[1.2] tracking-wide"
+              style={{
+                transform: `translate3d(${(glitchFlash ? -8 : -3).toFixed(1)}px, ${(glitchFlash ? 3 : 1).toFixed(1)}px, 0)`,
+              }}
+            >
+              {shownText}
+            </span>
+            <span
+              className="font-protest-revolution relative inline-block text-[#ff1a2a] text-[38px] sm:text-[58px] md:text-[72px] leading-[1.2] tracking-wide"
               style={{
                 textShadow: glitchFlash
-                  ? '3px 0 0 #ffffff, -4px 0 0 #66000a'
+                  ? '4px 0 0 #ffffff, -5px 0 0 #66000a'
                   : '0 0 14px rgba(255,20,36,0.65), 2px 2px 0 #3a0006',
               }}
             >

@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useAnimationControls, useReducedMotion } from 'motion/react';
 import { ArrowLeft, Award, BookOpen, RotateCcw, Settings } from 'lucide-react';
 import { AchievementsModal } from './components/AchievementsModal';
+import { AnalogStaticOverlay } from './components/AnalogStaticOverlay';
 import { DictionaryBookScreen } from './components/DictionaryBookScreen';
 import { GameCanvas } from './components/GameCanvas';
 import { HardcoreTransition } from './components/HardcoreTransition';
 import { IntroSequence } from './components/IntroSequence';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
+import { NewsprintGrainOverlay } from './components/NewsprintGrainOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { SketchCursor } from './components/SketchCursor';
 import { SketchButton, SketchFrame } from './components/SketchUI';
@@ -25,6 +27,7 @@ import {
   filterAchievementsWithoutRoom,
   GameOutcome,
   LetterTile,
+  ROOM_WORDS,
   SavedProgress,
   StartMode,
 } from './types/game';
@@ -41,13 +44,32 @@ import {
 } from './utils/lineBoil';
 import { setMotionBlurEnabled } from './utils/motionBlur';
 import { setFontStyle, setHardcoreMode, setMobilePerformanceMode, setPaperTheme } from './utils/theme';
-import { setStageMetrics } from './utils/viewport';
+import { clientToElementLocal, setStageMetrics } from './utils/viewport';
 import { loadSavedProgress, saveGameProgress } from './utils/storage';
 import { soundFX } from './utils/sound';
 
+function createFreshHardcoreProgress(): SavedProgress {
+  return {
+    unlockedLevel: 1,
+    hasSteeredTa: false,
+    hasShownTaIntro: false,
+    achievements: [],
+    achievementRooms: {},
+    discoveredWords: [],
+    shownDictionaryWords: [],
+    savedState: null,
+  };
+}
+
 export default function App() {
   const [screen, setScreen] = useState<AppScreen>('MENU');
+  const screenRef = useRef<AppScreen>('MENU');
+  screenRef.current = screen;
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [savedProgress, setSavedProgress] = useState<SavedProgress>(() => loadSavedProgress());
+  const [hardcoreProgress, setHardcoreProgress] = useState<SavedProgress>(() =>
+    createFreshHardcoreProgress()
+  );
   const [startRequest, setStartRequest] = useState<{ nonce: number; mode: StartMode }>({
     nonce: 0,
     mode: 'level1',
@@ -56,6 +78,9 @@ export default function App() {
   const [hideGame, setHideGame] = useState(true);
   const [menuEnterInstant, setMenuEnterInstant] = useState(true);
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+  const hardcoreModeRef = useRef(settings.hardcoreMode);
+  hardcoreModeRef.current = settings.hardcoreMode;
+  const activeProgress = settings.hardcoreMode ? hardcoreProgress : savedProgress;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileActive, setMobileActive] = useState<boolean>(() =>
     resolveMobileActive(loadSettings().mobileMode)
@@ -70,14 +95,18 @@ export default function App() {
   const saveTriggerRef = useRef<(() => void) | null>(null);
   const replayTriggerRef = useRef<(() => 1 | 2 | 3 | 4) | null>(null);
   const joystickRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const wordCount = (savedProgress.discoveredWords ?? []).filter((w) =>
-    ALL_DISCOVERABLE_WORDS.includes(w)
-  ).length;
+  const discoveredSet = new Set(activeProgress.discoveredWords ?? []);
+  const wordCount = ALL_DISCOVERABLE_WORDS.filter((w) => discoveredSet.has(w)).length;
   const wordTotal = ALL_DISCOVERABLE_WORDS.length;
+  const [currentRoom, setCurrentRoom] = useState<1 | 2 | 3 | 4>(1);
+  const roomWordList = ROOM_WORDS[currentRoom] ?? [];
+  const roomWordCount = roomWordList.filter((w) => discoveredSet.has(w)).length;
+  const roomWordTotal = roomWordList.length;
   const prevWordCountRef = useRef<number>(wordCount);
+  const prevRoomWordCountRef = useRef<number>(roomWordCount);
+  const prevCounterRoomRef = useRef<1 | 2 | 3 | 4>(currentRoom);
   const gameEnteredAtRef = useRef<number>(0);
   const counterControls = useAnimationControls();
-  const [currentRoom, setCurrentRoom] = useState<1 | 2 | 3 | 4>(1);
   const [wordListOpen, setWordListOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [dictBookOpen, setDictBookOpen] = useState(false);
@@ -132,8 +161,10 @@ export default function App() {
       setAchievementsOpen(false);
       cancelCounterHold();
       prevWordCountRef.current = wordCount;
+      prevRoomWordCountRef.current = roomWordCount;
+      prevCounterRoomRef.current = currentRoom;
     }
-  }, [screen, wordCount, cancelCounterHold]);
+  }, [screen, wordCount, roomWordCount, currentRoom, cancelCounterHold]);
 
   useEffect(() => {
     const el = menuSlideWrapRef.current;
@@ -234,11 +265,19 @@ export default function App() {
   useEffect(() => {
     if (screen !== 'GAME') {
       prevWordCountRef.current = wordCount;
+      prevRoomWordCountRef.current = roomWordCount;
+      prevCounterRoomRef.current = currentRoom;
       return;
     }
-    if (wordCount > prevWordCountRef.current) {
+    const roomChanged = prevCounterRoomRef.current !== currentRoom;
+    prevCounterRoomRef.current = currentRoom;
+    const gainedGlobal = wordCount > prevWordCountRef.current;
+    const gainedInRoom = !roomChanged && roomWordCount > prevRoomWordCountRef.current;
+    prevWordCountRef.current = wordCount;
+    prevRoomWordCountRef.current = roomWordCount;
+
+    if (gainedGlobal || gainedInRoom) {
       const settled = performance.now() - gameEnteredAtRef.current > 180;
-      prevWordCountRef.current = wordCount;
       if (!settled) return;
 
       counterControls.stop();
@@ -260,15 +299,15 @@ export default function App() {
               },
             }
       );
-      return;
     }
-    prevWordCountRef.current = wordCount;
-  }, [wordCount, screen, counterControls, prefersReducedMotion]);
+  }, [wordCount, roomWordCount, currentRoom, screen, counterControls, prefersReducedMotion]);
 
   const isRotated = viewport.h > viewport.w;
   const stageW = isRotated ? viewport.h : viewport.w;
   const stageH = isRotated ? viewport.w : viewport.h;
-  setStageMetrics(isRotated, stageW, stageH);
+  useLayoutEffect(() => {
+    setStageMetrics(isRotated, stageW, stageH);
+  }, [isRotated, stageW, stageH]);
 
   useEffect(() => {
     const syncViewport = () => {
@@ -375,13 +414,30 @@ export default function App() {
   }, []);
 
   const handleTriggerHardcore = useCallback((origin: { x: number; y: number }) => {
-    setHcTransition({ active: true, origin });
+    const stageEl = stageRef.current;
+    const localOrigin = stageEl ? clientToElementLocal(stageEl, origin.x, origin.y) : origin;
+    setHcTransition({ active: true, origin: localOrigin });
   }, []);
 
   const handleApplyHardcoreTheme = useCallback(() => {
+    if (screenRef.current === 'GAME' && !hardcoreModeRef.current) {
+      saveTriggerRef.current?.();
+    }
+    hardcoreModeRef.current = true;
+    setHardcoreProgress(createFreshHardcoreProgress());
     setHardcoreMode(true);
     setSettings((prev) => (prev.hardcoreMode ? prev : { ...prev, hardcoreMode: true }));
+    setHcSplitActive(false);
+    setHcLostPlayer(false);
     setSettingsOpen(false);
+    setDictBookOpen(false);
+    setWordListOpen(false);
+    setAchievementsOpen(false);
+    setOutcome('PLAYING');
+    setMenuEnterInstant(true);
+    setHideGame(true);
+    setStartRequest((prev) => ({ nonce: prev.nonce + 1, mode: 'level1' }));
+    setScreen('MENU');
   }, []);
 
   const handleHardcoreTransitionComplete = useCallback(() => {
@@ -393,10 +449,15 @@ export default function App() {
   }, []);
 
   const handleExitHardcore = useCallback(() => {
+    hardcoreModeRef.current = false;
+    setHardcoreProgress(createFreshHardcoreProgress());
     setSettings((prev) => ({ ...prev, hardcoreMode: false }));
     setHardcoreMode(false);
     setHcSplitActive(false);
     setHcLostPlayer(false);
+    setOutcome('PLAYING');
+    setHideGame(true);
+    setScreen('MENU');
   }, []);
 
   const handleSaveProgress = useCallback(
@@ -408,7 +469,7 @@ export default function App() {
       hasSeenAc?: boolean;
       shownDictionaryWords?: string[];
     }) => {
-      setSavedProgress((prev) => {
+      const buildNext = (prev: SavedProgress): SavedProgress => {
         const room = snapshot.currentRoom ?? prev.savedState?.currentRoom ?? prev.unlockedLevel ?? 1;
         const nextUnlocked = Math.max(prev.unlockedLevel, room) as 1 | 2 | 3 | 4;
         const savedTiles = Array.isArray(snapshot.tiles)
@@ -421,7 +482,7 @@ export default function App() {
             }))
           : (prev.savedState?.tiles ?? []);
 
-        const next: SavedProgress = {
+        return {
           unlockedLevel: nextUnlocked,
           hasSteeredTa: Boolean(prev.hasSteeredTa || snapshot.hasSteeredTa),
           hasShownTaIntro: prev.hasShownTaIntro,
@@ -436,6 +497,15 @@ export default function App() {
             tiles: savedTiles,
           },
         };
+      };
+
+      if (hardcoreModeRef.current) {
+        setHardcoreProgress(buildNext);
+        return;
+      }
+
+      setSavedProgress((prev) => {
+        const next = buildNext(prev);
         saveGameProgress(next);
         return next;
       });
@@ -444,23 +514,32 @@ export default function App() {
   );
 
   const handleMarkDictionaryWordShown = useCallback((word: string) => {
-    setSavedProgress((prev) => {
+    const updateShown = (prev: SavedProgress): SavedProgress => {
       const existing = prev.shownDictionaryWords ?? [];
       if (existing.includes(word)) return prev;
-      const next: SavedProgress = {
+      return {
         ...prev,
         shownDictionaryWords: [...existing, word],
       };
-      saveGameProgress(next);
+    };
+
+    if (hardcoreModeRef.current) {
+      setHardcoreProgress(updateShown);
+      return;
+    }
+
+    setSavedProgress((prev) => {
+      const next = updateShown(prev);
+      if (next !== prev) saveGameProgress(next);
       return next;
     });
   }, []);
 
   const handleUnlockAchievement = useCallback((title: string, room: 1 | 2 | 3 | 4) => {
-    setSavedProgress((prev) => {
+    const unlock = (prev: SavedProgress): SavedProgress => {
       const existing = prev.achievements ?? [];
       if (existing.includes(title)) return prev;
-      const next: SavedProgress = {
+      return {
         ...prev,
         achievements: [...existing, title],
         achievementRooms: {
@@ -470,42 +549,69 @@ export default function App() {
         discoveredWords: prev.discoveredWords ?? [],
         shownDictionaryWords: prev.shownDictionaryWords ?? [],
       };
-      saveGameProgress(next);
+    };
+
+    if (hardcoreModeRef.current) {
+      setHardcoreProgress(unlock);
+      return;
+    }
+
+    setSavedProgress((prev) => {
+      const next = unlock(prev);
+      if (next !== prev) saveGameProgress(next);
       return next;
     });
   }, []);
 
   const handleDiscoverWords = useCallback((words: string[]) => {
     if (words.length === 0) return;
-    setSavedProgress((prev) => {
+    const discover = (prev: SavedProgress): SavedProgress => {
       const existing = prev.discoveredWords ?? [];
       const existingSet = new Set(existing);
       const added = words.filter((w) => !existingSet.has(w));
       if (added.length === 0) return prev;
-      const next: SavedProgress = {
+      return {
         ...prev,
         discoveredWords: [...existing, ...added],
         shownDictionaryWords: prev.shownDictionaryWords ?? [],
       };
-      saveGameProgress(next);
+    };
+
+    if (hardcoreModeRef.current) {
+      setHardcoreProgress(discover);
+      return;
+    }
+
+    setSavedProgress((prev) => {
+      const next = discover(prev);
+      if (next !== prev) saveGameProgress(next);
       return next;
     });
   }, []);
 
   const handleResetRoomAchievements = useCallback((room: 1 | 2 | 3 | 4) => {
-    setSavedProgress((prev) => {
+    const resetRoom = (prev: SavedProgress): SavedProgress => {
       const filtered = filterAchievementsWithoutRoom(
         prev.achievements,
         prev.achievementRooms,
         room
       );
-      const next: SavedProgress = {
+      return {
         ...prev,
         achievements: filtered.achievements,
         achievementRooms: filtered.achievementRooms,
         discoveredWords: prev.discoveredWords ?? [],
         shownDictionaryWords: prev.shownDictionaryWords ?? [],
       };
+    };
+
+    if (hardcoreModeRef.current) {
+      setHardcoreProgress(resetRoom);
+      return;
+    }
+
+    setSavedProgress((prev) => {
+      const next = resetRoom(prev);
       saveGameProgress(next);
       return next;
     });
@@ -513,44 +619,51 @@ export default function App() {
 
   const handlePlay = useCallback(
     (mode: StartMode) => {
-      if (mode === 'level2' && savedProgress.unlockedLevel < 2) return;
-      if (mode === 'level3' && savedProgress.unlockedLevel < 3) return;
-      if (mode === 'level4' && savedProgress.unlockedLevel < 4) return;
+      const isHc = hardcoreModeRef.current;
+      const currentProg = isHc ? hardcoreProgress : savedProgress;
+      if (mode === 'level2' && currentProg.unlockedLevel < 2) return;
+      if (mode === 'level3' && currentProg.unlockedLevel < 3) return;
+      if (mode === 'level4' && currentProg.unlockedLevel < 4) return;
 
       const safeMode: StartMode =
         mode === 'continue' &&
-        savedProgress.savedState &&
-        savedProgress.savedState.currentRoom > savedProgress.unlockedLevel
+        currentProg.savedState &&
+        currentProg.savedState.currentRoom > currentProg.unlockedLevel
           ? 'level1'
           : mode;
 
       if (safeMode === 'restart') {
         const resetTiles = createContinuousWorldTiles();
-        setSavedProgress((prev) => {
-          const fresh: SavedProgress = {
-            unlockedLevel: 1,
-            hasSteeredTa: false,
-            hasShownTaIntro: prev.hasShownTaIntro,
-            achievements: [],
-            achievementRooms: {},
-            discoveredWords: [],
-            shownDictionaryWords: [],
-            savedState: {
-              currentRoom: 1,
-              hasCompletedTac: false,
-              hasSeenAc: false,
-              tiles: resetTiles.map((t) => ({
-                id: t.id,
-                char: t.char,
-                x: t.x,
-                y: t.y,
-                seed: t.seed,
-              })),
-            },
-          };
-          saveGameProgress(fresh);
-          return fresh;
+        const buildRestart = (prev: SavedProgress): SavedProgress => ({
+          unlockedLevel: 1,
+          hasSteeredTa: false,
+          hasShownTaIntro: prev.hasShownTaIntro,
+          achievements: [],
+          achievementRooms: {},
+          discoveredWords: [],
+          shownDictionaryWords: [],
+          savedState: {
+            currentRoom: 1,
+            hasCompletedTac: false,
+            hasSeenAc: false,
+            tiles: resetTiles.map((t) => ({
+              id: t.id,
+              char: t.char,
+              x: t.x,
+              y: t.y,
+              seed: t.seed,
+            })),
+          },
         });
+        if (isHc) {
+          setHardcoreProgress(buildRestart);
+        } else {
+          setSavedProgress((prev) => {
+            const fresh = buildRestart(prev);
+            saveGameProgress(fresh);
+            return fresh;
+          });
+        }
       } else if (
         safeMode === 'level1' ||
         safeMode === 'level2' ||
@@ -565,7 +678,7 @@ export default function App() {
               : safeMode === 'level2'
                 ? 2
                 : 1;
-        setSavedProgress((prev) => {
+        const buildLevel = (prev: SavedProgress): SavedProgress => {
           const nextTiles =
             targetRoom === 4
               ? createLevel4Tiles()
@@ -581,7 +694,7 @@ export default function App() {
             targetRoom
           );
 
-          const next: SavedProgress = {
+          return {
             unlockedLevel: prev.unlockedLevel,
             hasSteeredTa: prev.hasSteeredTa,
             hasShownTaIntro: prev.hasShownTaIntro,
@@ -602,32 +715,48 @@ export default function App() {
               })),
             },
           };
-          saveGameProgress(next);
-          return next;
-        });
+        };
+        if (isHc) {
+          setHardcoreProgress(buildLevel);
+        } else {
+          setSavedProgress((prev) => {
+            const next = buildLevel(prev);
+            saveGameProgress(next);
+            return next;
+          });
+        }
       }
 
       setOutcome('PLAYING');
       setStartRequest((prev) => ({ nonce: prev.nonce + 1, mode: safeMode }));
       const shouldShowIntro =
-        !settings.hardcoreMode && (safeMode === 'level1' || safeMode === 'restart');
+        !isHc && (safeMode === 'level1' || safeMode === 'restart');
       setHideGame(true);
       setScreen(shouldShowIntro ? 'INTRO' : 'LOADING');
     },
-    [savedProgress.unlockedLevel, savedProgress.savedState, settings.hardcoreMode]
+    [
+      savedProgress.unlockedLevel,
+      savedProgress.savedState,
+      hardcoreProgress.unlockedLevel,
+      hardcoreProgress.savedState,
+    ]
   );
 
   const handleResetProgress = useCallback(() => {
-    const fresh: SavedProgress = {
-      unlockedLevel: 1,
-      hasSteeredTa: false,
-      achievements: [],
-      achievementRooms: {},
-      discoveredWords: [],
-      savedState: null,
-    };
-    setSavedProgress(fresh);
-    saveGameProgress(fresh);
+    if (hardcoreModeRef.current) {
+      setHardcoreProgress(createFreshHardcoreProgress());
+    } else {
+      const fresh: SavedProgress = {
+        unlockedLevel: 1,
+        hasSteeredTa: false,
+        achievements: [],
+        achievementRooms: {},
+        discoveredWords: [],
+        savedState: null,
+      };
+      setSavedProgress(fresh);
+      saveGameProgress(fresh);
+    }
     setOutcome('PLAYING');
     setHideGame(true);
     setStartRequest((prev) => ({ nonce: prev.nonce + 1, mode: 'restart' }));
@@ -679,6 +808,7 @@ export default function App() {
     >
       {/* Rotated 90deg clockwise automatically when viewport is narrower than square (portrait phones) */}
       <div
+        ref={stageRef}
         style={
           isRotated
             ? {
@@ -696,7 +826,9 @@ export default function App() {
                 height: '100%',
               }
         }
-        className="bg-[#fffef8] overflow-hidden"
+        className={`bg-[#fffef8] overflow-hidden ${
+          settings.hardcoreMode ? 'vhs-stage-grade' : ''
+        }`}
       >
       {/* Game View slides left when Dictionary Book opens from the right wall */}
       <motion.div
@@ -769,7 +901,7 @@ export default function App() {
           isActive={screen === 'GAME'}
           isPaused={settingsOpen || wordListOpen || achievementsOpen || dictBookOpen}
           startRequest={startRequest}
-          savedProgress={savedProgress}
+          savedProgress={activeProgress}
           outcome={outcome}
           onOutcomeChange={setOutcome}
           onSaveProgress={handleSaveProgress}
@@ -800,7 +932,7 @@ export default function App() {
         />
 
         {/* Hand-drawn bookmark tab sticking out from the right wall edge at bottom-right */}
-        {screen === 'GAME' && !(mobileActive && settings.hardcoreMode) && (
+        {screen === 'GAME' && (
           <motion.button
             type="button"
             onClick={() => {
@@ -863,7 +995,7 @@ export default function App() {
       >
         <DictionaryBookScreen
           open={dictBookOpen && screen === 'GAME'}
-          discoveredWords={savedProgress.discoveredWords ?? []}
+          discoveredWords={activeProgress.discoveredWords ?? []}
           hardcoreMode={settings.hardcoreMode}
           onClose={() => setDictBookOpen(false)}
         />
@@ -911,7 +1043,7 @@ export default function App() {
             className="absolute inset-0 z-30 bg-[#fffef8]"
           >
             <MainMenu
-              savedProgress={savedProgress}
+              savedProgress={activeProgress}
               onPlay={handlePlay}
               onResetGame={handleResetProgress}
               hardcoreMode={settings.hardcoreMode}
@@ -981,7 +1113,7 @@ export default function App() {
 
       {/* Mobile Hardcore temporary split button (and quick tile selector when aiming) */}
       {showJoystick && settings.hardcoreMode && (
-        <div className="fixed bottom-6 right-6 z-30 flex flex-col items-end gap-2.5 select-none">
+        <div className="fixed bottom-[62px] right-4 z-30 flex flex-col items-end gap-2.5 select-none">
           {hcSplitActive && (
             <SketchButton
               variant="secondary"
@@ -1061,9 +1193,9 @@ export default function App() {
               strokeWidth={2.2}
               shadowOffset={3}
               wobble={0.95}
-              className="inline-block text-base font-bold text-[#261810]"
+              className="inline-block text-[14.5px] sm:text-base font-bold text-[#261810]"
             >
-              <div className="relative h-11 px-3.5 flex items-center justify-center">
+              <div className="relative h-11 px-3 sm:px-3.5 flex items-center justify-center">
                 {holdProgress > 0 && (
                   <span
                     aria-hidden="true"
@@ -1071,18 +1203,21 @@ export default function App() {
                     className="pointer-events-none absolute inset-y-0 left-0 bg-[#261810]/15"
                   />
                 )}
-                <span className="relative z-10 tabular-nums leading-none translate-y-[1px] inline-flex items-baseline">
+                <span className="relative z-10 tabular-nums leading-none translate-y-[1px] inline-flex items-baseline whitespace-nowrap">
                   <motion.span
-                    key={wordCount}
+                    key={`${currentRoom}-${roomWordCount}`}
                     initial={prefersReducedMotion ? false : { scale: 1.32, y: -2 }}
                     animate={{ scale: 1, y: 0 }}
                     transition={{ type: 'spring', stiffness: 440, damping: 22 }}
                     className="font-num inline-block"
                   >
-                    {wordCount}
+                    {roomWordCount}
                   </motion.span>
-                  /
-                  <span className="font-num">{wordTotal}</span>
+                  /<span className="font-num">{roomWordTotal}</span>
+                  <span className="ml-1 text-[13px] sm:text-[14px] text-[#594030]">
+                    (<span className="font-num">{wordCount}</span>/
+                    <span className="font-num">{wordTotal}</span>)
+                  </span>
                 </span>
               </div>
             </SketchFrame>
@@ -1126,7 +1261,7 @@ export default function App() {
       <WordListModal
         open={wordListOpen && screen === 'GAME'}
         room={currentRoom}
-        discoveredWords={savedProgress.discoveredWords ?? []}
+        discoveredWords={activeProgress.discoveredWords ?? []}
         onClose={() => {
           soundFX.playModalToggle(false);
           setWordListOpen(false);
@@ -1135,33 +1270,37 @@ export default function App() {
 
       <AchievementsModal
         open={achievementsOpen && screen === 'GAME'}
-        unlockedAch={savedProgress.achievements ?? []}
+        unlockedAch={activeProgress.achievements ?? []}
         onClose={() => setAchievementsOpen(false)}
       />
-      </div>
 
-      {settings.hardcoreMode && (
-        <div
-          aria-hidden="true"
-          className="analog-horror-overlay pointer-events-none fixed inset-0 z-[900] overflow-hidden"
-        >
-          <div className="analog-horror-noise" />
-          <div className="analog-horror-red-glitch-a" />
-          <div className="analog-horror-red-glitch-b" />
-          <div className="analog-horror-tracking" />
-        </div>
-      )}
-
-      {/* Hand-drawn sketch cursor stays outside rotated stage to track real pointer coords */}
-      <SketchCursor cursorLag={settings.cursorLag} />
-
-      {/* Fullscreen Hardcore activation glitch cutscene */}
+      {/* Stage-bound Hardcore activation glitch cutscene */}
       <HardcoreTransition
         active={hcTransition.active}
         origin={hcTransition.origin}
         onApplyTheme={handleApplyHardcoreTheme}
         onComplete={handleHardcoreTransitionComplete}
       />
+      </div>
+
+      {!settings.hardcoreMode && settings.paperTheme === 'newsprint' && (
+        <NewsprintGrainOverlay />
+      )}
+
+      {settings.hardcoreMode && (
+        <>
+          <div
+            aria-hidden="true"
+            className="analog-horror-overlay pointer-events-none fixed inset-0 z-[900] overflow-hidden"
+          >
+            <div className="analog-horror-tracking" />
+          </div>
+          <AnalogStaticOverlay stageRef={stageRef} />
+        </>
+      )}
+
+      {/* Hand-drawn sketch cursor stays outside rotated stage to track real pointer coords */}
+      <SketchCursor cursorLag={settings.cursorLag} />
     </div>
   );
 }

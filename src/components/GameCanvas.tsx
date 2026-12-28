@@ -22,7 +22,7 @@ import {
   TONE_STACK_OFFSET_Y,
   WORLD_CONFIG,
 } from '../engine/wordLogic';
-import { SketchButton, SketchFrame } from './SketchUI';
+import { SketchButton, SketchFrame, SketchScrollArea } from './SketchUI';
 import {
   ALL_DISCOVERABLE_WORDS,
   DragState,
@@ -54,6 +54,7 @@ import {
   drawCaSacFriedFish,
   drawCatSandGrains,
   drawQuoShadowSwipe,
+  drawRoom2GuideSignboard,
   drawTuaSacWaterDrops,
   drawTuaSacWaterPools,
   drawChoiceDialogueBubble,
@@ -78,6 +79,7 @@ import {
   drawWordAuraAndGlow,
   drawWordOutline,
   FireParticle,
+  getRoom2GuideSignboardRect,
   getWaterDepthAt,
   getWaterPoolMaxDepth,
   HintChoiceRect,
@@ -94,10 +96,12 @@ import { soundFX } from '../utils/sound';
 import {
   getFontStyle,
   getTargetCanvasDpr,
+  isHardcoreMode,
   isMobilePerformanceMode,
+  subscribeHardcoreMode,
   subscribeMobilePerformanceMode,
 } from '../utils/theme';
-import { clientToElementLocal } from '../utils/viewport';
+import { clientToElementLocal, getStageSize } from '../utils/viewport';
 import {
   getVirtualCursorCoords,
   isMouseOrPenPointer,
@@ -451,6 +455,7 @@ function createAllWaterPools(cfg: typeof WORLD_CONFIG): Record<DragZone, WaterPo
   return pools;
 }
 
+const MAX_CAT_GRAINS = 2200;
 const MAX_AIRBORNE_WATER_DROPS = 320;
 const WATER_DROP_VOLUME = 5.4;
 
@@ -876,13 +881,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     activePointerType: string;
     pointerInsideCanvas: boolean;
     hoveredTileId: string | null;
+    hoveredGuideSign: boolean;
     floorSteering: boolean;
     steerClientX: number;
     steerClientY: number;
     ripples: MoveRipple[];
     velX: number;
     velY: number;
-    trailTimer: number;
     passageAnim: number;
     passage2Anim: number;
     passage3Anim: number;
@@ -1077,7 +1082,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     rewind: RewindState | null;
     cameraX: number;
     cameraY: number;
-    acCameraFocus: boolean;
     currentRoom: 1 | 2 | 3 | 4;
     introFade: number;
     viewTransform: { scale: number; offsetX: number; offsetY: number };
@@ -1146,13 +1150,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     activePointerType: 'mouse',
     pointerInsideCanvas: false,
     hoveredTileId: null,
+    hoveredGuideSign: false,
     floorSteering: false,
     steerClientX: 0,
     steerClientY: 0,
     ripples: [],
     velX: 0,
     velY: 0,
-    trailTimer: 0,
     passageAnim: 0,
     passage2Anim: 0,
     passage3Anim: 0,
@@ -1290,7 +1294,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     rewind: null,
     cameraX: 0,
     cameraY: 0,
-    acCameraFocus: false,
     currentRoom: 1,
     introFade: 1,
     viewTransform: { scale: 1, offsetX: 0, offsetY: 0 },
@@ -1547,7 +1550,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.hadRoom1ExitOpen = true;
     s.tacEjectImmuneIds = new Set();
     s.tacEjectImmuneTimer = 0;
-    s.acCameraFocus = false;
     const acGroup = groups.find((g) => g.isAc);
     s.acAnim = acGroup ? 1 : 0;
     s.acTiles = acGroup ? [...acGroup.tiles] : [];
@@ -1693,13 +1695,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               ? 'room2'
               : 'room1';
       s.hoveredTileId = null;
+      s.hoveredGuideSign = false;
       s.floorSteering = false;
       s.steerClientX = 0;
       s.steerClientY = 0;
       s.ripples = [];
       s.velX = 0;
       s.velY = 0;
-      s.trailTimer = 0;
       if (room === 1) {
         s.hasSteeredTa = false;
         s.taHintAnim = 1;
@@ -1851,7 +1853,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     setHcLostBanner(false);
     onHardcoreSplitActiveChangeRef.current?.(false);
     onHardcoreLostPlayerRef.current?.(false);
-    s.trailTimer = 0;
+    s.hoveredGuideSign = false;
     s.hasSteeredTa = alreadySteered;
     s.taHintAnim = alreadySteered ? 0 : 1;
     s.currentRoom = initialRoom;
@@ -1910,7 +1912,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (initialRoom === 1 && isActiveRef.current && showDictionaryRef.current && !isTaAlreadyKnown) {
       showDictionaryToast('ta');
     }
-    if (initialRoom === 1) {
+    if (initialRoom === 1 && hardcoreModeRef.current) {
       if (isActiveRef.current) {
         pendingRoom1GuideRef.current = false;
         setGuideSignOpen(true);
@@ -1927,7 +1929,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   useEffect(() => {
     if (isActive && outcome === 'PLAYING' && pendingRoom1GuideRef.current) {
       pendingRoom1GuideRef.current = false;
-      setGuideSignOpen(true);
+      if (hardcoreModeRef.current) {
+        setGuideSignOpen(true);
+      }
     }
     prevIsActiveRef.current = isActive;
   }, [isActive, outcome]);
@@ -2065,6 +2069,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     resizeRef.current = resize;
     resize();
     const unsubMobilePerf = subscribeMobilePerformanceMode(() => resize());
+    const unsubHardcore = subscribeHardcoreMode(() => resize());
     window.addEventListener('resize', resize);
     const parentEl = canvas.parentElement;
     const ro =
@@ -2196,7 +2201,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.firstPersonNoticeWord = null;
           s.firstPersonNoticeTimer = 0;
           s.firstPersonNoticeAnim = 0;
-          s.acCameraFocus = false;
+          s.hoveredGuideSign = false;
           s.room1NoPlayerTimer = 0;
           s.room1NoPlayerHintAnim = 0;
           s.hadRoom1NoPlayerHint = false;
@@ -2497,33 +2502,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 hoveredArrow: null,
                 pendingGuideResume: false,
                 spawnCandyAfter: s.hasSeenAc,
-              };
-              s.acCameraFocus = false;
-              soundFX.playSpotlightSummon();
-            }
-          } else if (s.hasCompletedTac && s.hasSeenAc) {
-            spawnFloorCandyNear(tacGroup.tiles);
+            };
+            soundFX.playSpotlightSummon();
           }
+        } else if (s.hasCompletedTac && s.hasSeenAc) {
+          spawnFloorCandyNear(tacGroup.tiles);
         }
+      }
 
-        if (hasAc && acGroup) {
-          s.acTiles = [...acGroup.tiles];
-          if (s.hasCompletedTac) {
-            s.acCameraFocus = false;
-          } else {
-            s.hasSeenAc = true;
-            if (acGroup.id !== s.lastAcGroupId) {
-              s.acStep = 0;
-              s.acCameraFocus = false;
-              soundFX.playDevilLaugh();
-            }
+      if (hasAc && acGroup) {
+        s.acTiles = [...acGroup.tiles];
+        if (!s.hasCompletedTac) {
+          s.hasSeenAc = true;
+          if (acGroup.id !== s.lastAcGroupId) {
+            s.acStep = 0;
+            soundFX.playDevilLaugh();
           }
-        } else {
-          s.acCameraFocus = false;
         }
-        if (s.drag || s.tacCutscene || s.room1GateCutscene) {
-          s.acCameraFocus = false;
-        }
+      }
 
         if (hasCa && caGroup) {
           s.caTiles = [...caGroup.tiles];
@@ -3097,11 +3093,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.hoveredAcArrow = null;
       }
       if (!isRewindingMotion) {
-        s.caTimer = hasCa ? 1 : 0;
+        s.caTimer = hasCa ? Math.max(0, s.caTimer - dt) : 0;
         s.caSacTimer = hasCaSac ? Math.max(0, s.caSacTimer - dt) : 0;
       }
 
-      const showCaImg = hasCa;
+      const showCaImg = hasCa && s.caTimer > 0;
       s.caAnim += ((showCaImg ? 1 : 0) - s.caAnim) * (1 - Math.exp(-11 * dt));
       if (s.caAnim < 0.01 && !showCaImg) s.caTiles = [];
 
@@ -3120,8 +3116,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.floorCandy.popAnim = Math.min(1, s.floorCandy.popAnim + dt * 6);
       }
 
-      // Erupt & simulate real gravity-driven sand grains with pile stacking & avalanche repose
-      // (no ring-buffer overwrite so previously created sand grains never vanish)
+      // Erupt & simulate gravity-driven sand grains capped at MAX_CAT_GRAINS (reusing settled slots when full)
       if (!isRewindingMotion && s.catEmitter) {
         s.catEmitter.timer -= dt;
         s.catEmitter.accum += dt * 560;
@@ -3141,7 +3136,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             tone: toneRoll < 0.32 ? 0 : toneRoll < 0.68 ? 1 : 2,
             zone: s.catEmitter.zone,
           };
-          s.catGrains.push(grain);
+          if (s.catGrains.length < MAX_CAT_GRAINS) {
+            s.catGrains.push(grain);
+          } else {
+            let slot = s.catWriteIdx % MAX_CAT_GRAINS;
+            for (let probe = 0; probe < 12; probe++) {
+              const idx = (s.catWriteIdx + probe) % MAX_CAT_GRAINS;
+              if (s.catGrains[idx].settled) {
+                slot = idx;
+                break;
+              }
+            }
+            s.catGrains[slot] = grain;
+            s.catWriteIdx = (slot + 1) % MAX_CAT_GRAINS;
+          }
         }
         s.sandActive = true;
         s.sandSorted = false;
@@ -3327,7 +3335,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
 
         s.sandActive = anySandUnsettled;
-        s.catGrains.sort((a, b) => a.y - b.y);
         s.sandSorted = true;
       }
 
@@ -5166,15 +5173,30 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             }
             if (s.catGrains.length > 0) {
               let kickedAny = false;
-              for (const g of s.catGrains) {
-                for (const pt of playerTiles) {
-                  if (!playerIds.has(pt.id)) continue;
-                  const pCx = pt.x + cfg.tileSize / 2;
-                  const pFootY = pt.y + cfg.tileSize + cfg.tileDepth - 8;
-                  const dx = g.x - pCx;
-                  const dy = g.y - pFootY;
-                  const d = Math.hypot(dx, dy);
-                  if (d < 34) {
+              const pZones = new Set<DragZone>();
+              const pCoords: { cx: number; fy: number; zone: DragZone }[] = [];
+              for (const pt of playerTiles) {
+                if (!playerIds.has(pt.id)) continue;
+                const z = getTileDragZone(pt.y, cfg, pt.char);
+                pZones.add(z);
+                pCoords.push({
+                  cx: pt.x + cfg.tileSize * 0.5,
+                  fy: pt.y + cfg.tileSize + cfg.tileDepth - 8,
+                  zone: z,
+                });
+              }
+              const rSq = 34 * 34;
+              for (let gi = 0; gi < s.catGrains.length; gi++) {
+                const g = s.catGrains[gi];
+                if (!pZones.has(g.zone)) continue;
+                for (let pi = 0; pi < pCoords.length; pi++) {
+                  const pc = pCoords[pi];
+                  if (pc.zone !== g.zone) continue;
+                  const dx = g.x - pc.cx;
+                  const dy = g.y - pc.fy;
+                  const dSq = dx * dx + dy * dy;
+                  if (dSq < rSq) {
+                    const d = Math.sqrt(dSq);
                     const inv = d > 1 ? 1 / d : 1;
                     g.settled = false;
                     g.vx += s.velX * 0.55 + dx * inv * (55 + Math.random() * 55);
@@ -5885,6 +5907,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       ctx.save();
       didCtxSave = true;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = !isHardcoreMode();
       ctx.fillStyle = '#fffef8';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -5948,6 +5971,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const viewTop = s.cameraY - 160;
       const viewBot = s.cameraY + VIEW_H + 160;
+      if (cfg.room2Top - 35 <= viewBot && cfg.room2Top + 95 >= viewTop) {
+        drawRoom2GuideSignboard(ctx, cfg, s.hoveredGuideSign, timeSec);
+      }
       const isTileVisible = (t: LetterTile) =>
         t.vy - t.z + cfg.tileSize + cfg.tileDepth >= viewTop && t.vy - t.z - 50 <= viewBot;
 
@@ -6532,7 +6558,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       if (s.catGrains.length > 0) {
-        drawCatSandGrains(ctx, s.catGrains, s.sandSorted);
+        drawCatSandGrains(ctx, s.catGrains, s.sandSorted, viewTop, viewBot);
       }
 
       if (s.tuaSacDrops.length > 0) {
@@ -7079,6 +7105,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     return () => {
       resizeRef.current = null;
       unsubMobilePerf();
+      unsubHardcore();
       ro?.disconnect();
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', resize);
@@ -7209,14 +7236,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const s = stateRef.current;
     if (s.catGrains.length === 0 || !isPointInCurrentRoom(wy)) return false;
     const radius = burst ? 24 : 38;
+    const rSq = radius * radius;
     let touched = 0;
 
-    for (const g of s.catGrains) {
+    for (let i = 0; i < s.catGrains.length; i++) {
+      const g = s.catGrains[i];
       if (!isZoneInCurrentRoom(g.zone)) continue;
       const dx = g.x - wx;
       const dy = g.y - wy;
-      const d = Math.hypot(dx, dy);
-      if (d <= radius) {
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= rSq) {
+        const d = Math.sqrt(dSq);
         touched++;
         const falloff = 1 - d / radius;
         const inv = d > 1 ? 1 / d : 1;
@@ -7620,8 +7650,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     s.caSacFishHovered = isOverCaSacFish(wx, wy);
 
+    s.hoveredGuideSign =
+      outcomeRef.current === 'PLAYING' &&
+      !s.hoveredQ3Choice &&
+      !s.hoveredAcArrow &&
+      s.currentRoom === 2 &&
+      inChoiceRect(getRoom2GuideSignboardRect(WORLD_CONFIG), wx, wy);
+
     // Gentle cursor swipe on sand pile or water puddle lets player scatter particles playfully on hover
-    if ((s.catGrains.length > 0 || hasAnyPoolWater(s.waterPools)) && !s.hoveredAcArrow && !s.hoveredQ3Choice) {
+    if ((s.catGrains.length > 0 || hasAnyPoolWater(s.waterPools)) && !s.hoveredAcArrow && !s.hoveredQ3Choice && !s.hoveredGuideSign) {
       const prev = s.lastSandPointer ?? { x: wx, y: wy };
       const dist = Math.hypot(wx - prev.x, wy - prev.y);
       if (dist > 4) {
@@ -7637,6 +7674,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       outcomeRef.current === 'PLAYING' &&
       !s.hoveredQ3Choice &&
       !s.hoveredAcArrow &&
+      !s.hoveredGuideSign &&
       !s.caSacFishHovered &&
       !s.floorCandy?.hovered
         ? hitTestTile(wx, wy)
@@ -7838,6 +7876,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       Math.hypot(wx - s.floorCandy.x, wy - s.floorCandy.y) <= 32
     ) {
       collectFloorCandy();
+      return;
+    }
+
+    if (
+      s.currentRoom === 2 &&
+      inChoiceRect(getRoom2GuideSignboardRect(WORLD_CONFIG), wx, wy)
+    ) {
+      guideBackdropPointerIdRef.current = null;
+      soundFX.playModalToggle(true);
+      setGuideSignOpen(true);
       return;
     }
 
@@ -8317,7 +8365,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               strokeWidth={2}
               shadowOffset={0}
               wobble={0.8}
-              className="px-7 py-2 text-[#fffef8] text-xl font-bold tracking-wide"
+              className="hc-title px-7 py-2 text-[#fffef8] text-xl font-bold tracking-wide"
             >
               {banner.text.split(/([0-9]+)/g).map((seg, idx) =>
                 /^[0-9]+$/.test(seg) ? (
@@ -8397,7 +8445,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 chúc mừng, bạn đã nhận được thành tựu:
               </div>
               <div
-                className={`text-base font-bold mt-0.5 ${
+                className={`hc-title text-base font-bold mt-0.5 ${
                   achievementBanner.text === TUA_ACHIEVEMENT_ID
                     ? 'whitespace-nowrap'
                     : ''
@@ -8425,7 +8473,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       {/* Stacked fixed-size dictionary notification cards at bottom-right above the bookmark tab */}
       {dictToasts.length > 0 && !expandedDict && (
-        <div className="pointer-events-none fixed bottom-14 sm:bottom-16 right-2.5 sm:right-3.5 z-30 flex flex-col-reverse items-end gap-2 max-h-[calc(100%-88px)]">
+        <div
+          className={`pointer-events-none fixed right-2.5 sm:right-3.5 z-30 flex flex-col-reverse items-end gap-2 ${
+            joystickVisible && hardcoreMode
+              ? hardcoreSplitActive
+                ? 'bottom-[168px] max-h-[calc(100%-184px)]'
+                : 'bottom-[124px] max-h-[calc(100%-140px)]'
+              : 'bottom-14 sm:bottom-16 max-h-[calc(100%-88px)]'
+          }`}
+        >
           <AnimatePresence initial={false}>
             {dictToasts.map((item) => (
               <SwipeableDictToast
@@ -8473,7 +8529,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 <div className="flex items-start justify-between gap-3 shrink-0 pb-2">
                   <div className="flex items-center gap-2 text-[19px] sm:text-[21px] font-bold leading-snug text-[#261810]">
                     <BookOpen className="w-5 h-5 shrink-0 text-[#594030]" strokeWidth={2.2} />
-                    <span>{expandedDict.entry.title}</span>
+                    <span className="hc-title">{expandedDict.entry.title}</span>
                   </div>
                   <SketchButton
                     variant="secondary"
@@ -8547,7 +8603,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[420px]"
+              className={`w-full ${hardcoreMode ? 'max-w-[490px]' : 'max-w-[420px]'}`}
             >
               <SketchFrame
                 seed={851}
@@ -8563,7 +8619,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                     <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#261810] text-[#fffef8] text-xs font-sans font-bold">
                       ?
                     </span>
-                    <span className="translate-y-[1px]">cách chơi</span>
+                    <span className="hc-title translate-y-[1px]">cách chơi</span>
                   </div>
                   <SketchButton
                     variant="secondary"
@@ -8580,34 +8636,169 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   </SketchButton>
                 </div>
 
-                {hardcoreMode ? (
-                  <ul className="space-y-2 text-[15px] leading-snug text-[#312016]">
-                    <li>
-                      <strong className="font-bold text-[#261810]">• di chuyển:</strong> giữ chuột trái (hoặc joystick) để lái từ ngôi thứ nhất và đẩy chữ. không kéo thả chữ bằng chuột.
-                    </li>
-                    <li>
-                      <strong className="font-bold text-[#261810]">• ghép chữ:</strong> đẩy 2 chữ lại gần nhau để tự hút dính.
-                    </li>
-                    <li>
-                      <strong className="font-bold text-[#261810]">• tách chữ (bắn):</strong> bấm chuột phải (hoặc nút tách), chọn 1 chữ rồi thả để bắn tách.
-                    </li>
-                    <li>
-                      <strong className="font-bold text-[#261810]">• tách bằng vật cản:</strong> với từ 2+ chữ (vd: <strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tau</strong>), đi từ dưới lên vào chữ khác để tách chữ rìa bị chặn ra. đi từ trên xuống thì đẩy chữ bình thường.
-                    </li>
-                    <li>
-                      <strong className="font-bold text-[#261810]">• qua màn:</strong> ghép đủ tất cả các từ của màn đó.
-                    </li>
-                  </ul>
-                ) : (
-                  <ul className="space-y-2 text-[15.5px] leading-snug text-[#312016]">
-                    <li>
-                      <strong className="font-bold text-[#261810]">• qua màn:</strong> ghép các từ mở cửa (<strong className="font-bold text-[#261810]">mở</strong>, <strong className="font-bold text-[#261810]">qua</strong>, <strong className="font-bold text-[#261810]">tiếp</strong>,...) để mở lối đi.
-                    </li>
-                    <li>
-                      <strong className="font-bold text-[#261810]">• di chuyển:</strong> giữ chuột (hoặc joystick) để điều khiển từ ngôi thứ nhất (<strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tôi</strong>, <strong className="font-bold text-[#261810]">tao</strong>, <strong className="font-bold text-[#261810]">tớ</strong>, <strong className="font-bold text-[#261810]">mình</strong>,...).
-                    </li>
-                  </ul>
-                )}
+                <SketchScrollArea
+                  maxHeight={Math.max(140, getStageSize().height - 135)}
+                  seed={855}
+                  className="pr-1"
+                >
+                  {hardcoreMode ? (
+                    <div className="space-y-2.5 text-[14.5px] leading-snug text-[#312016]">
+                      {/* 1. Di chuyển & đẩy */}
+                      <div className="flex items-center gap-3 rounded-sm border border-[#261810]/20 bg-[#261810]/6 p-2.5">
+                        <svg
+                          viewBox="0 0 112 58"
+                          aria-hidden="true"
+                          className="w-[104px] h-[54px] shrink-0 overflow-visible"
+                        >
+                          {/* Player word [ta] */}
+                          <rect x="6" y="14" width="24" height="24" rx="3" fill="#fffef8" stroke="#261810" strokeWidth="1.8" />
+                          <rect x="31" y="14" width="24" height="24" rx="3" fill="#fffef8" stroke="#261810" strokeWidth="1.8" />
+                          <text x="18" y="30" textAnchor="middle" fill="#fff2f2" fontSize="14" fontWeight="700">t</text>
+                          <text x="43" y="30" textAnchor="middle" fill="#fff2f2" fontSize="14" fontWeight="700">a</text>
+                          {/* Push arrow */}
+                          <path d="M 59 26 L 75 26" stroke="#261810" strokeWidth="2.2" strokeLinecap="round" />
+                          <path d="M 71 21 L 77 26 L 71 31" fill="none" stroke="#261810" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                          {/* Target tile [c] */}
+                          <rect x="81" y="14" width="24" height="24" rx="3" fill="#f2efe0" stroke="#261810" strokeWidth="1.6" strokeDasharray="3 2" />
+                          <text x="93" y="30" textAnchor="middle" fill="#ff8f98" fontSize="14" fontWeight="700">c</text>
+                          {/* Label */}
+                          <text x="30" y="51" textAnchor="middle" fill="#ff5c6a" fontSize="9.5" fontWeight="700">lái đẩy</text>
+                          <text x="93" y="51" textAnchor="middle" fill="#ff8f98" fontSize="9">bị đẩy</text>
+                        </svg>
+                        <div>
+                          <div className="hc-title font-bold text-[#261810]">1. di chuyển &amp; đẩy</div>
+                          <div>
+                            giữ chuột trái (hoặc joystick) để lái từ ngôi thứ nhất (<strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tôi</strong>, <strong className="font-bold text-[#261810]">tớ</strong>...) đẩy các chữ. <em>không kéo thả chữ bằng chuột.</em>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 2. Ghép chữ (hút) */}
+                      <div className="flex items-center gap-3 rounded-sm border border-[#261810]/20 bg-[#261810]/6 p-2.5">
+                        <svg
+                          viewBox="0 0 112 58"
+                          aria-hidden="true"
+                          className="w-[104px] h-[54px] shrink-0 overflow-visible"
+                        >
+                          <rect x="8" y="14" width="24" height="24" rx="3" fill="#fffef8" stroke="#261810" strokeWidth="1.8" />
+                          <text x="20" y="30" textAnchor="middle" fill="#fff2f2" fontSize="14" fontWeight="700">t</text>
+                          {/* Magnetic pull waves */}
+                          <path d="M 38 19 C 43 23, 43 29, 38 33" fill="none" stroke="#261810" strokeWidth="1.8" strokeLinecap="round" />
+                          <path d="M 45 16 C 51 22, 51 30, 45 36" fill="none" stroke="#261810" strokeWidth="1.6" strokeLinecap="round" />
+                          <path d="M 74 19 C 69 23, 69 29, 74 33" fill="none" stroke="#261810" strokeWidth="1.8" strokeLinecap="round" />
+                          <path d="M 67 16 C 61 22, 61 30, 67 36" fill="none" stroke="#261810" strokeWidth="1.6" strokeLinecap="round" />
+                          <rect x="80" y="14" width="24" height="24" rx="3" fill="#fffef8" stroke="#261810" strokeWidth="1.8" />
+                          <text x="92" y="30" textAnchor="middle" fill="#fff2f2" fontSize="14" fontWeight="700">a</text>
+                          <text x="56" y="51" textAnchor="middle" fill="#ff5c6a" fontSize="9.5" fontWeight="700">tự hút dính</text>
+                        </svg>
+                        <div>
+                          <div className="hc-title font-bold text-[#261810]">2. ghép chữ</div>
+                          <div>
+                            đẩy chữ lại gần chữ ghép được để tự hút dính thành từ có nghĩa.
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 3. Tách chữ (bắn) */}
+                      <div className="flex items-center gap-3 rounded-sm border border-[#261810]/20 bg-[#261810]/6 p-2.5">
+                        <svg
+                          viewBox="0 0 112 58"
+                          aria-hidden="true"
+                          className="w-[104px] h-[54px] shrink-0 overflow-visible"
+                        >
+                          <rect x="6" y="16" width="23" height="23" rx="3" fill="#fffef8" stroke="#261810" strokeWidth="1.6" />
+                          <text x="17.5" y="32" textAnchor="middle" fill="#fff2f2" fontSize="13.5" fontWeight="700">t</text>
+                          {/* Selected shooting letter */}
+                          <circle cx="48" cy="27.5" r="15" fill="none" stroke="#261810" strokeWidth="1.5" strokeDasharray="3 2.5" />
+                          <rect x="36.5" y="16" width="23" height="23" rx="3" fill="#f2efe0" stroke="#261810" strokeWidth="2" />
+                          <text x="48" y="32" textAnchor="middle" fill="#ff4d5a" fontSize="13.5" fontWeight="700">a</text>
+                          {/* Aim trajectory arrow */}
+                          <path d="M 65 25 L 95 16" stroke="#261810" strokeWidth="2" strokeDasharray="4 2.5" strokeLinecap="round" />
+                          <path d="M 88 13 L 97 15.5 L 92 23" fill="none" stroke="#261810" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                          <text x="56" y="52" textAnchor="middle" fill="#ff5c6a" fontSize="9" fontWeight="700">chọn chữ → kéo bắn</text>
+                        </svg>
+                        <div>
+                          <div className="hc-title font-bold text-[#261810]">3. tách chữ (bắn)</div>
+                          <div>
+                            bấm chuột phải (hoặc nút <strong className="font-bold text-[#261810]">tách</strong>), chọn 1 chữ trong từ rồi thả để bắn rời ra.
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 4. Tách bằng vật cản */}
+                      <div className="flex items-center gap-3 rounded-sm border border-[#261810]/20 bg-[#261810]/6 p-2.5">
+                        <svg
+                          viewBox="0 0 112 66"
+                          aria-hidden="true"
+                          className="w-[104px] h-[62px] shrink-0 overflow-visible"
+                        >
+                          {/* Left half: Peel up (tách) */}
+                          <rect x="27" y="4" width="18" height="17" rx="2.5" fill="#f2efe0" stroke="#594030" strokeWidth="1.4" />
+                          <text x="36" y="16" textAnchor="middle" fill="#ff9ca4" fontSize="10.5" fontWeight="700">o</text>
+                          {/* [t][a] going up hitting [o] on [a] */}
+                          <rect x="7" y="29" width="18" height="18" rx="2.5" fill="#fffef8" stroke="#261810" strokeWidth="1.6" />
+                          <text x="16" y="42" textAnchor="middle" fill="#fff2f2" fontSize="11" fontWeight="700">t</text>
+                          <rect x="27" y="34" width="18" height="18" rx="2.5" fill="#f2efe0" stroke="#261810" strokeWidth="1.6" strokeDasharray="2.5 2" />
+                          <text x="36" y="47" textAnchor="middle" fill="#ff4d5a" fontSize="11" fontWeight="700">a</text>
+                          {/* Up arrow + peel down arrow */}
+                          <path d="M 16 26 L 16 14" stroke="#261810" strokeWidth="1.7" strokeLinecap="round" />
+                          <path d="M 12.5 17.5 L 16 13 L 19.5 17.5" fill="none" stroke="#261810" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M 36 22 L 36 31" stroke="#594030" strokeWidth="1.5" strokeLinecap="round" />
+                          <text x="26" y="62" textAnchor="middle" fill="#ff5c6a" fontSize="8.8" fontWeight="700">↑ tách rìa</text>
+
+                          {/* Divider */}
+                          <line x1="56" y1="6" x2="56" y2="58" stroke="rgba(38, 24, 16, 0.25)" strokeWidth="1.2" strokeDasharray="3 2" />
+
+                          {/* Right half: Push down (đẩy) */}
+                          <rect x="65" y="10" width="18" height="18" rx="2.5" fill="#fffef8" stroke="#261810" strokeWidth="1.6" />
+                          <rect x="84" y="10" width="18" height="18" rx="2.5" fill="#fffef8" stroke="#261810" strokeWidth="1.6" />
+                          <text x="74" y="23" textAnchor="middle" fill="#fff2f2" fontSize="11" fontWeight="700">t</text>
+                          <text x="93" y="23" textAnchor="middle" fill="#fff2f2" fontSize="11" fontWeight="700">a</text>
+                          {/* Down push arrow */}
+                          <path d="M 93 30 L 93 39" stroke="#261810" strokeWidth="1.7" strokeLinecap="round" />
+                          <path d="M 89.5 36 L 93 40 L 96.5 36" fill="none" stroke="#261810" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                          <rect x="84" y="42" width="18" height="14" rx="2.5" fill="#f2efe0" stroke="#594030" strokeWidth="1.4" />
+                          <text x="93" y="52.5" textAnchor="middle" fill="#ff9ca4" fontSize="9.5" fontWeight="700">o</text>
+                          <text x="83" y="62" textAnchor="middle" fill="#ff8f98" fontSize="8.8" fontWeight="700">↓ đẩy đi</text>
+                        </svg>
+                        <div>
+                          <div className="hc-title font-bold text-[#261810]">4. tách bằng vật cản</div>
+                          <div>
+                            đâm chữ rìa (vd: <strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tau</strong>) vào chữ khác theo chiều <strong className="font-bold text-[#261810]">↑ tách</strong> để bóc chữ rìa ra; đi chiều <strong className="font-bold text-[#261810]">↓ đẩy</strong> thì đẩy nguyên cụm. <em>(đổi chiều ở nút góc dưới trái)</em>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 5. Qua màn */}
+                      <div className="flex items-center gap-3 rounded-sm border border-[#261810]/20 bg-[#261810]/6 p-2.5">
+                        <svg
+                          viewBox="0 0 112 52"
+                          aria-hidden="true"
+                          className="w-[104px] h-[48px] shrink-0 overflow-visible"
+                        >
+                          <rect x="10" y="8" width="92" height="32" rx="4" fill="#fffef8" stroke="#261810" strokeWidth="1.8" />
+                          <path d="M 22 24 L 27 29 L 36 18" fill="none" stroke="#261810" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+                          <text x="64" y="28" textAnchor="middle" fill="#fff2f2" fontSize="13" fontWeight="700">đủ từ</text>
+                        </svg>
+                        <div>
+                          <div className="hc-title font-bold text-[#261810]">5. qua màn</div>
+                          <div>
+                            ghép đủ tất cả các từ của màn đó (xem tiến độ ở nút <strong className="font-bold text-[#261810]">từ vựng</strong>).
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <ul className="space-y-2 text-[15.5px] leading-snug text-[#312016]">
+                      <li>
+                        <strong className="font-bold text-[#261810]">• qua màn:</strong> ghép các từ mở cửa (<strong className="font-bold text-[#261810]">mở</strong>, <strong className="font-bold text-[#261810]">qua</strong>, <strong className="font-bold text-[#261810]">tiếp</strong>,...) để mở lối đi.
+                      </li>
+                      <li>
+                        <strong className="font-bold text-[#261810]">• di chuyển:</strong> giữ chuột (hoặc joystick) để điều khiển từ ngôi thứ nhất (<strong className="font-bold text-[#261810]">ta</strong>, <strong className="font-bold text-[#261810]">tôi</strong>, <strong className="font-bold text-[#261810]">tao</strong>, <strong className="font-bold text-[#261810]">tớ</strong>, <strong className="font-bold text-[#261810]">mình</strong>,...).
+                      </li>
+                    </ul>
+                  )}
+                </SketchScrollArea>
               </SketchFrame>
             </motion.div>
           </motion.div>

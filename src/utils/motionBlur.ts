@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isMobilePerformanceMode } from './theme';
+import { isHardcoreMode, isMobilePerformanceMode } from './theme';
 
 /**
  * Real directional optical motion blur utilities for 2D Canvas.
@@ -52,7 +52,8 @@ function ensureBuffers(pxScale: number): boolean {
   }
   if (!rawCanvas || !rawCtx || !blurCanvas || !blurCtx) return false;
 
-  const targetScale = Math.max(0.5, Math.min(1.5, pxScale));
+  const minScale = isHardcoreMode() ? 0.35 : 0.5;
+  const targetScale = Math.max(minScale, Math.min(1.5, pxScale));
   if (Math.abs(targetScale - cachedScale) > 0.02 || rawCanvas.width === 0) {
     cachedScale = targetScale;
     const w = Math.max(64, Math.round(BUF_LOGICAL_W * targetScale));
@@ -114,12 +115,14 @@ export function drawWithDirectionalBlur(
   blurCtx.setTransform(1, 0, 0, 1, 0, 0);
   blurCtx.clearRect(0, 0, blurCanvas.width, blurCanvas.height);
   blurCtx.save();
+  blurCtx.imageSmoothingEnabled = !isHardcoreMode();
   blurCtx.filter = `blur(${(blurPx * effectiveScale).toFixed(2)}px)`;
   blurCtx.drawImage(rawCanvas, 0, 0);
   blurCtx.restore();
   blurCtx.filter = 'none';
 
   ctx.save();
+  ctx.imageSmoothingEnabled = !isHardcoreMode();
   ctx.translate(centerX, centerY);
   ctx.rotate(angle);
   ctx.scale(1, 1 / PERP_STRETCH);

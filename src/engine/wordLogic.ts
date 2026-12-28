@@ -357,7 +357,6 @@ export const RECOGNIZED_WORDS = new Set([
   'ca',
   'cá',
   'cát',
-  'quơ',
   'túa',
 ]);
 
