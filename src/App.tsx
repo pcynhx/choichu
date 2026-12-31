@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useAnimationControls, useReducedMotion } from 'motion/react';
 import { ArrowLeft, Award, BookOpen, RotateCcw, Settings } from 'lucide-react';
 import { AchievementsModal } from './components/AchievementsModal';
@@ -42,6 +42,22 @@ import {
   setLineBoilEnabled,
   useLineBoilFrame,
 } from './utils/lineBoil';
+
+const WobblyIcon: React.FC<{ factor?: number; children: React.ReactNode }> = React.memo(
+  ({ factor = 1, children }) => {
+    const boilFrame = useLineBoilFrame();
+    const boilOn = isLineBoilEnabled();
+    const angle = boilOn ? (boilFrame === 1 ? 6 : boilFrame === 2 ? -6 : -1) * factor : 0;
+    return (
+      <span
+        style={angle !== 0 ? { transform: `rotate(${angle.toFixed(2)}deg)` } : undefined}
+        className="inline-flex"
+      >
+        {children}
+      </span>
+    );
+  }
+);
 import { setMotionBlurEnabled } from './utils/motionBlur';
 import { setFontStyle, setHardcoreMode, setMobilePerformanceMode, setPaperTheme } from './utils/theme';
 import { clientToElementLocal, setStageMetrics } from './utils/viewport';
@@ -70,6 +86,9 @@ export default function App() {
   const [hardcoreProgress, setHardcoreProgress] = useState<SavedProgress>(() =>
     createFreshHardcoreProgress()
   );
+  const [isolatedNormalRun, setIsolatedNormalRun] = useState(false);
+  const isolatedNormalRunRef = useRef(isolatedNormalRun);
+  isolatedNormalRunRef.current = isolatedNormalRun;
   const [startRequest, setStartRequest] = useState<{ nonce: number; mode: StartMode }>({
     nonce: 0,
     mode: 'level1',
@@ -80,7 +99,8 @@ export default function App() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const hardcoreModeRef = useRef(settings.hardcoreMode);
   hardcoreModeRef.current = settings.hardcoreMode;
-  const activeProgress = settings.hardcoreMode ? hardcoreProgress : savedProgress;
+  const activeProgress =
+    settings.hardcoreMode || isolatedNormalRun ? hardcoreProgress : savedProgress;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileActive, setMobileActive] = useState<boolean>(() =>
     resolveMobileActive(loadSettings().mobileMode)
@@ -89,18 +109,23 @@ export default function App() {
     w: typeof window !== 'undefined' ? window.innerWidth : 960,
     h: typeof window !== 'undefined' ? window.innerHeight : 640,
   }));
-  const boilFrame = useLineBoilFrame();
-  const boilOn = isLineBoilEnabled();
   const prefersReducedMotion = useReducedMotion();
   const saveTriggerRef = useRef<(() => void) | null>(null);
   const replayTriggerRef = useRef<(() => 1 | 2 | 3 | 4) | null>(null);
   const joystickRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const discoveredSet = new Set(activeProgress.discoveredWords ?? []);
-  const wordCount = ALL_DISCOVERABLE_WORDS.filter((w) => discoveredSet.has(w)).length;
+  const discoveredWords = activeProgress.discoveredWords;
+  const discoveredSet = useMemo(() => new Set(discoveredWords ?? []), [discoveredWords]);
+  const wordCount = useMemo(
+    () => ALL_DISCOVERABLE_WORDS.filter((w) => discoveredSet.has(w)).length,
+    [discoveredSet]
+  );
   const wordTotal = ALL_DISCOVERABLE_WORDS.length;
   const [currentRoom, setCurrentRoom] = useState<1 | 2 | 3 | 4>(1);
   const roomWordList = ROOM_WORDS[currentRoom] ?? [];
-  const roomWordCount = roomWordList.filter((w) => discoveredSet.has(w)).length;
+  const roomWordCount = useMemo(
+    () => roomWordList.filter((w) => discoveredSet.has(w)).length,
+    [roomWordList, discoveredSet]
+  );
   const roomWordTotal = roomWordList.length;
   const prevWordCountRef = useRef<number>(wordCount);
   const prevRoomWordCountRef = useRef<number>(roomWordCount);
@@ -322,13 +347,89 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const onFirstTouch = () => {
-      soundFX.unlock();
-      window.removeEventListener('touchstart', onFirstTouch, true);
+  const lastNonZeroAudioRef = useRef<{ volume: number; bgmVolume: number; sfxVolume: number }>({
+    volume: settings.volume > 0 ? settings.volume : 100,
+    bgmVolume: settings.bgmVolume > 0 ? settings.bgmVolume : 75,
+    sfxVolume: settings.sfxVolume > 0 ? settings.sfxVolume : 100,
+  });
+  if (settings.volume > 0 && (settings.bgmVolume > 0 || settings.sfxVolume > 0)) {
+    lastNonZeroAudioRef.current = {
+      volume: settings.volume,
+      bgmVolume: settings.bgmVolume,
+      sfxVolume: settings.sfxVolume,
     };
-    window.addEventListener('touchstart', onFirstTouch, true);
-    return () => window.removeEventListener('touchstart', onFirstTouch, true);
+  }
+
+  const handleToggleMasterMute = useCallback(() => {
+    soundFX.unlock();
+    setSettings((prev) => {
+      const isSoundOn = prev.volume > 0 && (prev.bgmVolume > 0 || prev.sfxVolume > 0);
+      if (isSoundOn) {
+        lastNonZeroAudioRef.current = {
+          volume: prev.volume,
+          bgmVolume: prev.bgmVolume,
+          sfxVolume: prev.sfxVolume,
+        };
+        return { ...prev, volume: 0, bgmVolume: 0, sfxVolume: 0 };
+      }
+      const saved = lastNonZeroAudioRef.current;
+      const restoreVol = saved.volume > 0 ? Math.min(100, saved.volume) : 100;
+      const hasSub = saved.bgmVolume > 0 || saved.sfxVolume > 0;
+      const restoreBgm = hasSub ? Math.min(restoreVol, saved.bgmVolume) : Math.min(restoreVol, 75);
+      const restoreSfx = hasSub ? Math.min(restoreVol, saved.sfxVolume) : restoreVol;
+      return {
+        ...prev,
+        volume: restoreVol,
+        bgmVolume: restoreBgm,
+        sfxVolume: restoreSfx,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    soundFX.setVolume(settings.volume);
+    soundFX.setBgmVolume(settings.bgmVolume);
+    soundFX.setSfxVolume(settings.sfxVolume);
+    soundFX.tryAutoStart();
+
+    const events: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'pointerup',
+      'touchend',
+      'click',
+      'keydown',
+    ];
+    const detach = () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, onFirstInteract, true);
+      }
+    };
+    const onFirstInteract = () => {
+      soundFX.unlock();
+      if (soundFX.isAudioRunning()) {
+        detach();
+      }
+    };
+    for (const ev of events) {
+      window.addEventListener(ev, onFirstInteract, true);
+    }
+
+    const onGlobalClickSound = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      soundFX.unlock();
+      const target = e.target;
+      if (target instanceof Element) {
+        if (target.closest('[disabled], [aria-disabled="true"]')) return;
+        if (target.closest('canvas')) return;
+      }
+      soundFX.playMouseClick();
+    };
+    window.addEventListener('pointerdown', onGlobalClickSound, { capture: true, passive: true });
+
+    return () => {
+      detach();
+      window.removeEventListener('pointerdown', onGlobalClickSound, { capture: true });
+    };
   }, []);
 
   useEffect(() => {
@@ -339,6 +440,8 @@ export default function App() {
     setFontStyle(settings.fontStyle);
     setHardcoreMode(settings.hardcoreMode);
     soundFX.setVolume(settings.volume);
+    soundFX.setBgmVolume(settings.bgmVolume);
+    soundFX.setSfxVolume(settings.sfxVolume);
   }, [settings]);
 
   useEffect(() => {
@@ -420,10 +523,12 @@ export default function App() {
   }, []);
 
   const handleApplyHardcoreTheme = useCallback(() => {
-    if (screenRef.current === 'GAME' && !hardcoreModeRef.current) {
+    if (screenRef.current === 'GAME' && !hardcoreModeRef.current && !isolatedNormalRunRef.current) {
       saveTriggerRef.current?.();
     }
     hardcoreModeRef.current = true;
+    isolatedNormalRunRef.current = false;
+    setIsolatedNormalRun(false);
     setHardcoreProgress(createFreshHardcoreProgress());
     setHardcoreMode(true);
     setSettings((prev) => (prev.hardcoreMode ? prev : { ...prev, hardcoreMode: true }));
@@ -448,8 +553,20 @@ export default function App() {
     setSettings((prev) => (prev.hardcoreLostHintShown ? prev : { ...prev, hardcoreLostHintShown: true }));
   }, []);
 
+  const handleHardcoreRoom1ToNormal = useCallback(() => {
+    hardcoreModeRef.current = false;
+    isolatedNormalRunRef.current = true;
+    setIsolatedNormalRun(true);
+    setHardcoreMode(false);
+    setSettings((prev) => (prev.hardcoreMode ? { ...prev, hardcoreMode: false } : prev));
+    setHcSplitActive(false);
+    setHcLostPlayer(false);
+  }, []);
+
   const handleExitHardcore = useCallback(() => {
     hardcoreModeRef.current = false;
+    isolatedNormalRunRef.current = false;
+    setIsolatedNormalRun(false);
     setHardcoreProgress(createFreshHardcoreProgress());
     setSettings((prev) => ({ ...prev, hardcoreMode: false }));
     setHardcoreMode(false);
@@ -499,7 +616,7 @@ export default function App() {
         };
       };
 
-      if (hardcoreModeRef.current) {
+      if (hardcoreModeRef.current || isolatedNormalRunRef.current) {
         setHardcoreProgress(buildNext);
         return;
       }
@@ -523,7 +640,7 @@ export default function App() {
       };
     };
 
-    if (hardcoreModeRef.current) {
+    if (hardcoreModeRef.current || isolatedNormalRunRef.current) {
       setHardcoreProgress(updateShown);
       return;
     }
@@ -551,7 +668,7 @@ export default function App() {
       };
     };
 
-    if (hardcoreModeRef.current) {
+    if (hardcoreModeRef.current || isolatedNormalRunRef.current) {
       setHardcoreProgress(unlock);
       return;
     }
@@ -577,7 +694,7 @@ export default function App() {
       };
     };
 
-    if (hardcoreModeRef.current) {
+    if (hardcoreModeRef.current || isolatedNormalRunRef.current) {
       setHardcoreProgress(discover);
       return;
     }
@@ -605,7 +722,7 @@ export default function App() {
       };
     };
 
-    if (hardcoreModeRef.current) {
+    if (hardcoreModeRef.current || isolatedNormalRunRef.current) {
       setHardcoreProgress(resetRoom);
       return;
     }
@@ -620,6 +737,10 @@ export default function App() {
   const handlePlay = useCallback(
     (mode: StartMode) => {
       const isHc = hardcoreModeRef.current;
+      if (!isHc) {
+        isolatedNormalRunRef.current = false;
+        setIsolatedNormalRun(false);
+      }
       const currentProg = isHc ? hardcoreProgress : savedProgress;
       if (mode === 'level2' && currentProg.unlockedLevel < 2) return;
       if (mode === 'level3' && currentProg.unlockedLevel < 3) return;
@@ -743,7 +864,7 @@ export default function App() {
   );
 
   const handleResetProgress = useCallback(() => {
-    if (hardcoreModeRef.current) {
+    if (hardcoreModeRef.current || isolatedNormalRunRef.current) {
       setHardcoreProgress(createFreshHardcoreProgress());
     } else {
       const fresh: SavedProgress = {
@@ -774,6 +895,11 @@ export default function App() {
 
   const handleOverlayBackToMenu = useCallback(() => {
     soundFX.playBackToMenu();
+    if (isolatedNormalRunRef.current) {
+      isolatedNormalRunRef.current = false;
+      setIsolatedNormalRun(false);
+      setHardcoreProgress(createFreshHardcoreProgress());
+    }
     setMenuEnterInstant(true);
     setHideGame(true);
     setScreen('MENU');
@@ -781,7 +907,13 @@ export default function App() {
 
   const handleBackToMenu = useCallback(() => {
     soundFX.playBackToMenu();
-    saveTriggerRef.current?.();
+    if (isolatedNormalRunRef.current) {
+      isolatedNormalRunRef.current = false;
+      setIsolatedNormalRun(false);
+      setHardcoreProgress(createFreshHardcoreProgress());
+    } else {
+      saveTriggerRef.current?.();
+    }
     setOutcome('PLAYING');
     setDictBookOpen(false);
     setMenuEnterInstant(false);
@@ -799,7 +931,6 @@ export default function App() {
   }, [settings.hardcoreMode]);
 
   const fadeSec = prefersReducedMotion ? 0.2 : 0.75;
-  const gearWobble = boilOn ? (boilFrame === 1 ? 6 : boilFrame === 2 ? -6 : -1) : 0;
 
   return (
     <div
@@ -849,12 +980,9 @@ export default function App() {
             ariaLabel="quay về màn hình chính"
             className="w-11 h-11 flex items-center justify-center"
           >
-            <span
-              style={{ transform: `rotate(${-gearWobble * 0.7}deg)` }}
-              className="inline-flex"
-            >
+            <WobblyIcon factor={-0.7}>
               <ArrowLeft className="w-5 h-5" />
-            </span>
+            </WobblyIcon>
           </SketchButton>
 
           <SketchButton
@@ -868,12 +996,9 @@ export default function App() {
               settings.hardcoreMode && hcLostPlayer ? 'hardcore-restart-pulse' : ''
             }`}
           >
-            <span
-              style={{ transform: `rotate(${gearWobble * 0.85}deg)` }}
-              className="inline-flex"
-            >
+            <WobblyIcon factor={0.85}>
               <RotateCcw className="w-5 h-5" />
-            </span>
+            </WobblyIcon>
           </SketchButton>
 
           <SketchButton
@@ -888,12 +1013,9 @@ export default function App() {
             title="thành tựu"
             className="w-11 h-11 flex items-center justify-center"
           >
-            <span
-              style={{ transform: `rotate(${-gearWobble * 0.5}deg)` }}
-              className="inline-flex"
-            >
+            <WobblyIcon factor={-0.5}>
               <Award className="w-5 h-5" />
-            </span>
+            </WobblyIcon>
           </SketchButton>
         </div>
 
@@ -925,6 +1047,7 @@ export default function App() {
           hardcoreLostHintShown={settings.hardcoreLostHintShown}
           onHardcoreLostPlayer={setHcLostPlayer}
           onHardcoreFirstTimeLost={handleHardcoreFirstTimeLost}
+          onHardcoreRoom1ToNormal={handleHardcoreRoom1ToNormal}
           hardcoreSplitActive={hcSplitActive}
           onHardcoreSplitActiveChange={setHcSplitActive}
           hardcoreShootRef={hardcoreShootRef}
@@ -1078,6 +1201,8 @@ export default function App() {
             <IntroSequence
               onComplete={handleIntroComplete}
               onBackToMenu={handleOverlayBackToMenu}
+              onOpenSettings={() => setSettingsOpen(true)}
+              paused={settingsOpen}
               slowerSpeed={settings.slowerSpeed}
             />
           </motion.div>
@@ -1237,12 +1362,9 @@ export default function App() {
             title="cài đặt"
             className="w-11 h-11 flex items-center justify-center"
           >
-            <span
-              style={{ transform: `rotate(${gearWobble}deg)` }}
-              className="inline-flex"
-            >
+            <WobblyIcon>
               <Settings className="w-5 h-5" />
-            </span>
+            </WobblyIcon>
           </SketchButton>
         </div>
       )}
@@ -1251,6 +1373,7 @@ export default function App() {
         open={settingsOpen}
         settings={settings}
         onChange={setSettings}
+        onToggleMute={handleToggleMasterMute}
         onClose={() => {
           if (!hcTransition.active) setSettingsOpen(false);
         }}

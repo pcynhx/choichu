@@ -7,6 +7,8 @@ import {
   TONE_STACK_OFFSET_Y,
 } from '../engine/wordLogic';
 import { getLineBoilFrame, isLineBoilEnabled } from './lineBoil';
+import { isMotionBlurEnabled } from './motionBlur';
+import { soundFX } from './sound';
 import {
   isHardcoreMode,
   isMobilePerformanceMode,
@@ -264,6 +266,108 @@ function traceSketchRoundRect(
   ctx.quadraticCurveTo(x + jitter(), y + h + jitter(), x + jitter(), y + h - r + jitter());
   ctx.quadraticCurveTo(x + jitter(), y + h * 0.5 + jitter(), x + jitter(), y + r + jitter());
   ctx.quadraticCurveTo(x + jitter(), y + jitter(), x + r + jitter(), y + jitter());
+  ctx.closePath();
+}
+
+function traceSketchBubbleWithTail(
+  ctx: CanvasRenderingContext2D,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  radius: number,
+  seed: number,
+  wobble: number,
+  tailTipX: number,
+  tailSide: 'bottom' | 'top' = 'bottom'
+) {
+  const boilOn = isLineBoilEnabled();
+  const boil = getLineBoilFrame();
+  const r = Math.max(0, Math.min(radius, bw / 2, bh / 2));
+  const tailX = Math.max(bx + r + 8, Math.min(bx + bw - r - 8, tailTipX));
+  const tipY = tailSide === 'bottom' ? by + bh + 11 : by - 11;
+
+  if (!boilOn || bw < 4 || bh < 4) {
+    ctx.beginPath();
+    ctx.moveTo(bx + r, by);
+    if (tailSide === 'top') {
+      ctx.lineTo(tailX - 7, by);
+      ctx.lineTo(tailTipX, tipY);
+      ctx.lineTo(tailX + 7, by);
+    }
+    ctx.lineTo(bx + bw - r, by);
+    ctx.arcTo(bx + bw, by, bx + bw, by + r, r);
+    ctx.lineTo(bx + bw, by + bh - r);
+    ctx.arcTo(bx + bw, by + bh, bx + bw - r, by + bh, r);
+    if (tailSide === 'bottom') {
+      ctx.lineTo(tailX + 7, by + bh);
+      ctx.lineTo(tailTipX, tipY);
+      ctx.lineTo(tailX - 7, by + bh);
+    }
+    ctx.lineTo(bx + r, by + bh);
+    ctx.arcTo(bx, by + bh, bx, by + bh - r, r);
+    ctx.lineTo(bx, by + r);
+    ctx.arcTo(bx, by, bx + r, by, r);
+    ctx.closePath();
+    return;
+  }
+
+  const rand = seededRand(seed + boil * 97);
+  const wAmt = Math.max(1.2, wobble * 1.45);
+  const j = () => (rand() - 0.5) * wAmt;
+
+  const tlX = bx + r + j();
+  const tlY = by + j();
+  const trX = bx + bw - r + j();
+  const trY = by + j();
+  const rTopX = bx + bw + j();
+  const rTopY = by + r + j();
+  const rBotX = bx + bw + j();
+  const rBotY = by + bh - r + j();
+  const brX = bx + bw - r + j();
+  const brY = by + bh + j();
+  const blX = bx + r + j();
+  const blY = by + bh + j();
+  const lBotX = bx + j();
+  const lBotY = by + bh - r + j();
+  const lTopX = bx + j();
+  const lTopY = by + r + j();
+
+  ctx.beginPath();
+  ctx.moveTo(tlX, tlY);
+  if (tailSide === 'top') {
+    const tL = tailX - 7 + j() * 0.4;
+    const tR = tailX + 7 + j() * 0.4;
+    const tyL = by + j() * 0.4;
+    const tyR = by + j() * 0.4;
+    ctx.quadraticCurveTo((tlX + tL) * 0.5 + j() * 0.55, by + j() * 0.85, tL, tyL);
+    ctx.lineTo(tailTipX + j() * 0.35, tipY + j() * 0.35);
+    ctx.lineTo(tR, tyR);
+    ctx.quadraticCurveTo((tR + trX) * 0.5 + j() * 0.55, by + j() * 0.85, trX, trY);
+  } else {
+    ctx.quadraticCurveTo(bx + bw * 0.5 + j(), by + j(), trX, trY);
+  }
+
+  ctx.quadraticCurveTo(bx + bw + j(), by + j(), rTopX, rTopY);
+  ctx.quadraticCurveTo(bx + bw + j(), by + bh * 0.5 + j(), rBotX, rBotY);
+  ctx.quadraticCurveTo(bx + bw + j(), by + bh + j(), brX, brY);
+
+  if (tailSide === 'bottom') {
+    const tR = tailX + 7 + j() * 0.4;
+    const tL = tailX - 7 + j() * 0.4;
+    const tyR = by + bh + j() * 0.4;
+    const tyL = by + bh + j() * 0.4;
+    ctx.quadraticCurveTo((brX + tR) * 0.5 + j() * 0.55, by + bh + j() * 0.85, tR, tyR);
+    ctx.lineTo(tailTipX + j() * 0.35, tipY + j() * 0.35);
+    ctx.lineTo(tL, tyL);
+    ctx.quadraticCurveTo((tL + blX) * 0.5 + j() * 0.55, by + bh + j() * 0.85, blX, blY);
+  } else {
+    ctx.quadraticCurveTo(bx + bw * 0.5 + j(), by + bh + j(), blX, blY);
+  }
+
+  ctx.quadraticCurveTo(bx + j(), by + bh + j(), lBotX, lBotY);
+  ctx.quadraticCurveTo(bx + j(), by + bh * 0.5 + j(), lTopX, lTopY);
+  ctx.quadraticCurveTo(bx + j(), by + j(), tlX, tlY);
   ctx.closePath();
 }
 
@@ -1754,8 +1858,355 @@ interface FrameBubbleRect {
 
 const activeFrameBubbleRects: FrameBubbleRect[] = [];
 
-export function beginSpeechBubbleFrame() {
+const DIALOGUE_CHAR_ANIM_DUR = 0.28;
+const DIALOGUE_STALE_SEC = 0.35;
+
+interface DialogueRevealEntry {
+  elapsed: number;
+  lastSeenSec: number;
+  lastSoundCharIdx: number;
+  graphemes: string[];
+  revealTimes: number[];
+  boldFlags: boolean[];
+}
+
+const dialogueRevealMap = new Map<string, DialogueRevealEntry>();
+let bubbleFrameTimeSec = 0;
+let bubbleFrameLastTimeSec = 0;
+let bubbleFrameDt = 0.016;
+let bubbleFrameActive = true;
+let bubbleFrameSlower = false;
+
+function dialogueBoilRand(seed: number): number {
+  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+let cachedViSegmenter: { segment: (s: string) => Iterable<{ segment: string }> } | null | undefined;
+const dialogueGraphemeCache = new Map<string, string[]>();
+const DIALOGUE_GRAPHEME_CACHE_MAX = 250;
+
+function segmentDialogueGraphemes(text: string): string[] {
+  const cached = dialogueGraphemeCache.get(text);
+  if (cached) return cached;
+  if (cachedViSegmenter === undefined) {
+    if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+      const SegmenterCtor = (
+        Intl as unknown as {
+          Segmenter: new (
+            locale: string,
+            opts: { granularity: 'grapheme' }
+          ) => { segment: (s: string) => Iterable<{ segment: string }> };
+        }
+      ).Segmenter;
+      cachedViSegmenter = new SegmenterCtor('vi', { granularity: 'grapheme' });
+    } else {
+      cachedViSegmenter = null;
+    }
+  }
+  const result = cachedViSegmenter
+    ? Array.from(cachedViSegmenter.segment(text), (s) => s.segment)
+    : Array.from(text);
+  if (dialogueGraphemeCache.size >= DIALOGUE_GRAPHEME_CACHE_MAX) {
+    dialogueGraphemeCache.clear();
+  }
+  dialogueGraphemeCache.set(text, result);
+  return result;
+}
+
+function buildDialogueRevealSchedule(
+  graphemes: string[]
+): number[] {
+  const n = graphemes.length;
+  const times: number[] = [];
+  if (n === 0) return times;
+  // Slightly parabolic intro-inspired pacing: crisp start, lively middle, gentle close
+  const baseStep = n > 65 ? 0.026 : n > 30 ? 0.031 : 0.038;
+  let acc = 0.02;
+  for (let i = 0; i < n; i++) {
+    times.push(acc);
+    const ch = graphemes[i];
+    const t = n > 1 ? i / (n - 1) : 0.5;
+    const x = t * 2 - 1;
+    const curve = 1.18 - 0.34 * (1 - x * x); // gentle parabolic arc
+    if (ch === ' ') {
+      acc += baseStep * 0.52;
+    } else if (ch === '.' || ch === '!' || ch === '?') {
+      const nextIsPunct = i + 1 < n && /[.!?]/.test(graphemes[i + 1]);
+      acc += baseStep * (nextIsPunct ? 0.9 : 3.2);
+    } else if (ch === ',' || ch === ':' || ch === ';') {
+      acc += baseStep * 2.1;
+    } else {
+      acc += baseStep * curve;
+    }
+  }
+  return times;
+}
+
+function advanceDialogueReveal(
+  key: string,
+  graphemes: string[],
+  boldFlags: boolean[],
+  voiceSeed: number
+): DialogueRevealEntry {
+  let entry = dialogueRevealMap.get(key);
+  if (!entry) {
+    entry = {
+      elapsed: 0,
+      lastSeenSec: bubbleFrameTimeSec,
+      lastSoundCharIdx: -1,
+      graphemes,
+      revealTimes: buildDialogueRevealSchedule(graphemes),
+      boldFlags,
+    };
+    dialogueRevealMap.set(key, entry);
+  } else {
+    entry.elapsed += bubbleFrameDt;
+    entry.lastSeenSec = bubbleFrameTimeSec;
+  }
+
+  // Trigger soft Kenney typing tick once per newly revealed non-whitespace grapheme
+  if (bubbleFrameActive && entry.lastSoundCharIdx < entry.graphemes.length - 1) {
+    let newestIdx = entry.lastSoundCharIdx;
+    for (let i = entry.lastSoundCharIdx + 1; i < entry.graphemes.length; i++) {
+      if (entry.elapsed >= entry.revealTimes[i]) {
+        newestIdx = i;
+      } else {
+        break;
+      }
+    }
+    if (newestIdx > entry.lastSoundCharIdx) {
+      entry.lastSoundCharIdx = newestIdx;
+      const ch = entry.graphemes[newestIdx];
+      if (ch && ch.trim().length > 0) {
+        soundFX.playDialogueTypeTick(voiceSeed, Boolean(entry.boldFlags[newestIdx]));
+      }
+    }
+  }
+
+  return entry;
+}
+
+function advanceRichDialogueReveal(
+  key: string,
+  wrappedLines: RichTextRun[][],
+  voiceSeed: number
+): DialogueRevealEntry {
+  const existing = dialogueRevealMap.get(key);
+  if (existing) {
+    return advanceDialogueReveal(key, existing.graphemes, existing.boldFlags, voiceSeed);
+  }
+  const graphemes: string[] = [];
+  const boldFlags: boolean[] = [];
+  for (let li = 0; li < wrappedLines.length; li++) {
+    for (const run of wrappedLines[li]) {
+      const gs = segmentDialogueGraphemes(run.text);
+      for (const g of gs) {
+        graphemes.push(g);
+        boldFlags.push(run.bold);
+      }
+    }
+  }
+  return advanceDialogueReveal(key, graphemes, boldFlags, voiceSeed);
+}
+
+function drawRichLinesTyped(
+  ctx: CanvasRenderingContext2D,
+  wrappedLines: RichTextRun[][],
+  centerX: number,
+  startY: number,
+  lineH: number,
+  fontSize: number,
+  entry: DialogueRevealEntry,
+  boilSeed: number
+) {
+  const boilOn = isLineBoilEnabled();
+  const boilFrame = boilOn ? getLineBoilFrame() : 0;
+  const blurOn = isMotionBlurEnabled();
+  const baseAlpha = ctx.globalAlpha;
+
+  let charIdx = 0;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  const lastRevealTime =
+    entry.revealTimes.length > 0 ? entry.revealTimes[entry.revealTimes.length - 1] : 0;
+  const allSettled = entry.elapsed >= lastRevealTime + DIALOGUE_CHAR_ANIM_DUR;
+
+  if (!boilOn && allSettled) {
+    ctx.globalAlpha = baseAlpha;
+    for (let li = 0; li < wrappedLines.length; li++) {
+      const lineRuns = wrappedLines[li];
+      const totalW = measureRichLine(ctx, lineRuns, fontSize);
+      let x = centerX - totalW / 2;
+      const baseY = startY + li * lineH;
+      for (const run of lineRuns) {
+        setRichRunFont(ctx, run.bold, fontSize, run.isNum);
+        ctx.fillText(run.text, x, baseY);
+        x += ctx.measureText(run.text).width;
+      }
+    }
+    return;
+  }
+
+  for (let li = 0; li < wrappedLines.length; li++) {
+    const lineRuns = wrappedLines[li];
+    const totalW = measureRichLine(ctx, lineRuns, fontSize);
+    let x = centerX - totalW / 2;
+    const baseY = startY + li * lineH;
+
+    for (const run of lineRuns) {
+      setRichRunFont(ctx, run.bold, fontSize, run.isNum);
+      const gs = segmentDialogueGraphemes(run.text);
+      for (let gi = 0; gi < gs.length; gi++) {
+        const g = gs[gi];
+        const w = ctx.measureText(g).width;
+        const rTime = entry.revealTimes[charIdx] ?? 0;
+        const age = entry.elapsed - rTime;
+
+        if (age >= 0 && g.trim().length > 0) {
+          const p = Math.min(1, age / DIALOGUE_CHAR_ANIM_DUR);
+          const ease = 1 - Math.pow(1 - p, 3);
+          const yRise = (1 - ease) * 3.8;
+          const scaleChar = 0.88 + 0.12 * ease;
+
+          const s = charIdx * 37 + boilFrame * 101 + boilSeed * 13;
+          const jx = boilOn ? (dialogueBoilRand(s + 1) - 0.5) * 1.15 : 0;
+          const jy = boilOn ? (dialogueBoilRand(s + 2) - 0.5) * 1.35 : 0;
+          const jRot = boilOn ? (dialogueBoilRand(s + 3) - 0.5) * 0.04 : 0;
+
+          if (p < 0.999 || (boilOn && (jx !== 0 || jy !== 0 || jRot !== 0))) {
+            ctx.save();
+            ctx.globalAlpha = baseAlpha * ease;
+            if (blurOn && p < 0.98) {
+              ctx.shadowColor = `rgba(38, 24, 16, ${0.55 * (1 - ease)})`;
+              ctx.shadowBlur = (1 - ease) * 5.2;
+            }
+            const cxChar = x + w * 0.5 + jx;
+            const cyChar = baseY + yRise + jy;
+            ctx.translate(cxChar, cyChar);
+            if (jRot !== 0) ctx.rotate(jRot);
+            if (scaleChar < 0.999) ctx.scale(scaleChar, scaleChar);
+            ctx.fillText(g, -w * 0.5, 0);
+            ctx.restore();
+          } else {
+            ctx.globalAlpha = baseAlpha;
+            ctx.fillText(g, x, baseY);
+          }
+        }
+        x += w;
+        charIdx++;
+      }
+    }
+  }
+  ctx.globalAlpha = baseAlpha;
+}
+
+function drawCustomLinesTyped(
+  ctx: CanvasRenderingContext2D,
+  wrappedLines: string[],
+  centerX: number,
+  startY: number,
+  lineH: number,
+  fontSize: number,
+  customFont: string,
+  entry: DialogueRevealEntry,
+  boilSeed: number
+) {
+  const boilOn = isLineBoilEnabled();
+  const boilFrame = boilOn ? getLineBoilFrame() : 0;
+  const blurOn = isMotionBlurEnabled();
+  const baseAlpha = ctx.globalAlpha;
+
+  ctx.font = `400 ${fontSize}px ${customFont}`;
+  ctx.textBaseline = 'middle';
+
+  const lastRevealTime =
+    entry.revealTimes.length > 0 ? entry.revealTimes[entry.revealTimes.length - 1] : 0;
+  if (!boilOn && entry.elapsed >= lastRevealTime + DIALOGUE_CHAR_ANIM_DUR) {
+    ctx.textAlign = 'center';
+    ctx.globalAlpha = baseAlpha;
+    for (let li = 0; li < wrappedLines.length; li++) {
+      ctx.fillText(wrappedLines[li], centerX, startY + li * lineH);
+    }
+    return;
+  }
+
+  ctx.textAlign = 'left';
+  let charIdx = 0;
+  for (let li = 0; li < wrappedLines.length; li++) {
+    const line = wrappedLines[li];
+    const totalW = ctx.measureText(line).width;
+    let x = centerX - totalW / 2;
+    const baseY = startY + li * lineH;
+    const gs = segmentDialogueGraphemes(line);
+
+    for (let gi = 0; gi < gs.length; gi++) {
+      const g = gs[gi];
+      const w = ctx.measureText(g).width;
+      const rTime = entry.revealTimes[charIdx] ?? 0;
+      const age = entry.elapsed - rTime;
+
+      if (age >= 0 && g.trim().length > 0) {
+        const p = Math.min(1, age / DIALOGUE_CHAR_ANIM_DUR);
+        const ease = 1 - Math.pow(1 - p, 3);
+        const yRise = (1 - ease) * 3.8;
+        const scaleChar = 0.88 + 0.12 * ease;
+
+        const s = charIdx * 37 + boilFrame * 101 + boilSeed * 13;
+        const jx = boilOn ? (dialogueBoilRand(s + 1) - 0.5) * 1.15 : 0;
+        const jy = boilOn ? (dialogueBoilRand(s + 2) - 0.5) * 1.35 : 0;
+        const jRot = boilOn ? (dialogueBoilRand(s + 3) - 0.5) * 0.04 : 0;
+
+        if (p < 0.999 || (boilOn && (jx !== 0 || jy !== 0 || jRot !== 0))) {
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * ease;
+          if (blurOn && p < 0.98) {
+            ctx.shadowColor = `rgba(38, 24, 16, ${0.55 * (1 - ease)})`;
+            ctx.shadowBlur = (1 - ease) * 5.2;
+          }
+          ctx.translate(x + w * 0.5 + jx, baseY + yRise + jy);
+          if (jRot !== 0) ctx.rotate(jRot);
+          if (scaleChar < 0.999) ctx.scale(scaleChar, scaleChar);
+          ctx.fillText(g, -w * 0.5, 0);
+          ctx.restore();
+        } else {
+          ctx.globalAlpha = baseAlpha;
+          ctx.fillText(g, x, baseY);
+        }
+      }
+      x += w;
+      charIdx++;
+    }
+  }
+  ctx.globalAlpha = baseAlpha;
+}
+
+export function beginSpeechBubbleFrame(
+  timeSec = 0,
+  active = true,
+  slowerSpeed = false
+) {
   activeFrameBubbleRects.length = 0;
+  bubbleFrameActive = active;
+  bubbleFrameSlower = slowerSpeed;
+  if (timeSec > 0) {
+    const rawDt =
+      bubbleFrameLastTimeSec > 0 ? Math.max(0, Math.min(0.064, timeSec - bubbleFrameLastTimeSec)) : 0.016;
+    bubbleFrameLastTimeSec = timeSec;
+    bubbleFrameTimeSec = timeSec;
+    bubbleFrameDt = active ? rawDt * (bubbleFrameSlower ? 0.62 : 1) : 0;
+  } else {
+    bubbleFrameDt = active ? 0.016 * (bubbleFrameSlower ? 0.62 : 1) : 0;
+  }
+
+  if (active && dialogueRevealMap.size > 0) {
+    for (const [k, entry] of dialogueRevealMap) {
+      if (bubbleFrameTimeSec - entry.lastSeenSec > DIALOGUE_STALE_SEC) {
+        dialogueRevealMap.delete(k);
+      }
+    }
+  }
 }
 
 function resolveBubblePlacement(
@@ -1903,261 +2354,44 @@ export function drawSpeechBubble(
   ctx.translate(-centerX, -scaleOriginY);
 
   const boilSeed = Math.round(tiles[0].seed + bw);
-  ctx.fillStyle = 'rgba(38, 24, 16, 0.15)';
-  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, boilSeed + 1, 0.9);
+  const tailSide: 'top' | 'bottom' = placeBelow ? 'top' : 'bottom';
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.13)';
+  traceSketchBubbleWithTail(ctx, bx + 4, by + 4, bw, bh, 12, boilSeed + 1, 0.9, cx + 4, tailSide);
   ctx.fill();
 
-  ctx.fillStyle = '#fffef8';
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05);
+  ctx.fillStyle = 'rgba(255, 254, 248, 0.72)';
+  traceSketchBubbleWithTail(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05, cx, tailSide);
   ctx.fill();
 
-  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
-  if (placeBelow) {
-    ctx.beginPath();
-    ctx.moveTo(tailX - 7, by + 1);
-    ctx.lineTo(cx, by - 11);
-    ctx.lineTo(tailX + 7, by + 1);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = '#261810';
-    ctx.lineWidth = 2;
-    traceSketchRoundRect(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05);
-    ctx.stroke();
-
-    ctx.fillStyle = '#fffef8';
-    ctx.fillRect(tailX - 6, by - 2, 12, 4);
-    ctx.strokeStyle = '#261810';
-    sketchLine(ctx, tailX - 7, by, cx, by - 11, boilSeed + 5, 0.7, false);
-    sketchLine(ctx, cx, by - 11, tailX + 7, by, boilSeed + 6, 0.7, false);
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(tailX - 7, by + bh - 1);
-    ctx.lineTo(cx, by + bh + 11);
-    ctx.lineTo(tailX + 7, by + bh - 1);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = '#261810';
-    ctx.lineWidth = 2;
-    traceSketchRoundRect(ctx, bx, by, bw, bh, 12, boilSeed + 2, 1.05);
-    ctx.stroke();
-
-    ctx.fillStyle = '#fffef8';
-    ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
-    ctx.strokeStyle = '#261810';
-    sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, boilSeed + 5, 0.7, false);
-    sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, boilSeed + 6, 0.7, false);
-  }
+  ctx.strokeStyle = '#261810';
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 
   ctx.fillStyle = '#261810';
-  const textBoil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
-  const textShiftY = textBoil === 1 ? -0.5 : textBoil === 2 ? 0.5 : 0;
+  const bubbleKey = `sb:${tiles.map((t) => t.id).sort().join(',')}:${text}`;
+  const voiceSeed = Math.round(tiles[0].seed || 0);
   if (isSingleEmoji) {
+    const emojiReveal = advanceDialogueReveal(bubbleKey, [text], [false], voiceSeed);
+    const ep = Math.min(1, emojiReveal.elapsed / 0.32);
+    const ee = 1 - Math.pow(1 - ep, 3);
+    ctx.save();
+    ctx.globalAlpha *= ee;
+    ctx.translate(bx + bw / 2, by + bh / 2 + 1 + (1 - ee) * 4);
+    const es = 0.72 + 0.28 * ee;
+    ctx.scale(es, es);
     ctx.font = '700 24px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, bx + bw / 2, by + bh / 2 + 1 + textShiftY);
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
   } else {
+    const revealEntry = advanceRichDialogueReveal(bubbleKey, wrappedLines, voiceSeed);
     const startY =
-      by + bh / 2 - ((wrappedLines.length - 1) * lineH) / 2 + (wrappedLines.length > 1 ? 1 : 2) + textShiftY;
-    wrappedLines.forEach((lineRuns, li) => {
-      drawRichLineCentered(ctx, lineRuns, bx + bw / 2, startY + li * lineH, 17);
-    });
+      by + bh / 2 - ((wrappedLines.length - 1) * lineH) / 2 + (wrappedLines.length > 1 ? 1 : 2);
+    drawRichLinesTyped(ctx, wrappedLines, bx + bw / 2, startY, lineH, 17, revealEntry, boilSeed);
   }
 
-  ctx.restore();
-}
-
-export function getRoom2GuideSignboardRect(cfg: WorldConfig): HintChoiceRect {
-  const cx = Math.round((cfg.roomLeft + cfg.passageLeft) / 2);
-  const bw = 118;
-  const bh = 52;
-  const beamY = cfg.room2Top - 22;
-  return {
-    x: cx - bw / 2,
-    y: beamY + 18,
-    w: bw,
-    h: bh,
-  };
-}
-
-export function drawRoom2GuideSignboard(
-  ctx: CanvasRenderingContext2D,
-  cfg: WorldConfig,
-  hovered = false,
-  time = 0
-) {
-  const rect = getRoom2GuideSignboardRect(cfg);
-  const cx = rect.x + rect.w / 2;
-  const bw = rect.w;
-  const bh = rect.h;
-  const boardDepth = 6;
-  const beamY = cfg.room2Top - 22;
-  const boardX = rect.x;
-  const boardY = rect.y;
-  const postPadX = 11;
-  const leftPostX = boardX - postPadX;
-  const rightPostX = boardX + bw + postPadX;
-  const footY = boardY + bh + boardDepth + 15;
-
-  const boil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
-  const boilSeed = 842 + boil * 29;
-  const textShiftY = boil === 1 ? -0.45 : boil === 2 ? 0.45 : 0;
-
-  ctx.save();
-
-  // 1. Floor cast shadows for stand feet & board underneath
-  ctx.fillStyle = 'rgba(38, 24, 16, 0.14)';
-  ctx.beginPath();
-  ctx.ellipse(leftPostX, footY + 2, 10, 4.5, 0, 0, Math.PI * 2);
-  ctx.ellipse(rightPostX, footY + 2, 10, 4.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = 'rgba(38, 24, 16, 0.08)';
-  ctx.beginPath();
-  ctx.ellipse(cx + 2, footY + 2, bw * 0.42, 5.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 2. Standing hanging-frame posts + feet + crossbar + braces
-  const postW = 6;
-  const postTopY = beamY - 9;
-  const postH = footY - postTopY;
-
-  const drawPost = (px: number, pSeed: number) => {
-    ctx.fillStyle = '#fffef8';
-    ctx.fillRect(px - postW / 2, postTopY, postW, postH);
-    drawHatchRect(ctx, px - postW / 2, postTopY, postW, postH, 5, pSeed + 1, 'rgba(38, 24, 16,0.34)');
-    ctx.strokeStyle = '#261810';
-    ctx.lineWidth = 1.9;
-    sketchRect(ctx, px - postW / 2, postTopY, postW, postH, pSeed + 2, 0.65);
-
-    ctx.fillStyle = '#fffef8';
-    ctx.fillRect(px - 8, footY - 4, 16, 5);
-    drawHatchRect(ctx, px - 8, footY - 4, 16, 5, 4, pSeed + 5, 'rgba(38, 24, 16,0.28)');
-    sketchRect(ctx, px - 8, footY - 4, 16, 5, pSeed + 6, 0.6);
-
-    ctx.fillStyle = '#261810';
-    ctx.beginPath();
-    ctx.arc(px, postTopY - 2, 3.6, 0, Math.PI * 2);
-    ctx.fill();
-  };
-
-  drawPost(leftPostX, boilSeed + 10);
-  drawPost(rightPostX, boilSeed + 30);
-
-  ctx.strokeStyle = '#261810';
-  ctx.lineWidth = 1.8;
-  sketchLine(ctx, leftPostX + 3, beamY + 12, leftPostX + 15, beamY + 2, boilSeed + 41, 0.55);
-  sketchLine(ctx, rightPostX - 3, beamY + 12, rightPostX - 15, beamY + 2, boilSeed + 42, 0.55);
-
-  const beamLeft = leftPostX - 9;
-  const beamW = rightPostX - leftPostX + 18;
-  ctx.fillStyle = '#fffef8';
-  ctx.fillRect(beamLeft, beamY - 3, beamW, 6);
-  drawHatchRect(ctx, beamLeft, beamY - 3, beamW, 6, 6, boilSeed + 51, 'rgba(38, 24, 16,0.34)');
-  ctx.strokeStyle = '#261810';
-  ctx.lineWidth = 2.0;
-  sketchRect(ctx, beamLeft, beamY - 3, beamW, 6, boilSeed + 52, 0.7);
-
-  // 3. Compact hanging board swinging from top bar
-  const swayAngle =
-    Math.sin(time * 1.45) * 0.014 + (hovered ? Math.sin(time * 7.2) * 0.016 : 0);
-  const hookLX = boardX + 20;
-  const hookRX = boardX + bw - 20;
-
-  ctx.save();
-  ctx.translate(cx, beamY);
-  ctx.rotate(swayAngle);
-  if (hovered) {
-    ctx.translate(0, -1.5);
-  }
-  ctx.translate(-cx, -beamY);
-
-  ctx.strokeStyle = '#261810';
-  ctx.lineWidth = 1.9;
-  [hookLX, hookRX].forEach((hx, idx) => {
-    sketchLine(ctx, hx, beamY + 3, hx, boardY + 2, boilSeed + 60 + idx * 5, 0.55);
-    ctx.fillStyle = '#fffef8';
-    ctx.beginPath();
-    ctx.arc(hx, beamY + 3.5, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  });
-
-  ctx.fillStyle = hovered ? 'rgba(38, 24, 16, 0.2)' : 'rgba(38, 24, 16, 0.14)';
-  traceSketchRoundRect(ctx, boardX + 3, boardY + 4, bw, bh + boardDepth, 7, boilSeed + 70, 0.7);
-  ctx.fill();
-
-  ctx.fillStyle = '#fffef8';
-  ctx.fillRect(boardX + 2, boardY + bh - 2, bw - 4, boardDepth + 2);
-  drawHatchRect(
-    ctx,
-    boardX + 2,
-    boardY + bh - 2,
-    bw - 4,
-    boardDepth + 2,
-    5,
-    boilSeed + 71,
-    'rgba(38, 24, 16,0.36)'
-  );
-  ctx.strokeStyle = '#261810';
-  ctx.lineWidth = 1.9;
-  sketchLine(
-    ctx,
-    boardX + 4,
-    boardY + bh + boardDepth,
-    boardX + bw - 4,
-    boardY + bh + boardDepth,
-    boilSeed + 72,
-    0.7
-  );
-
-  ctx.fillStyle = hovered ? '#f6f4e8' : '#fffef8';
-  traceSketchRoundRect(ctx, boardX, boardY, bw, bh, 7, boilSeed + 74, 0.9);
-  ctx.fill();
-  ctx.strokeStyle = '#261810';
-  ctx.lineWidth = hovered ? 2.45 : 2.15;
-  traceSketchRoundRect(ctx, boardX, boardY, bw, bh, 7, boilSeed + 74, 0.9);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(38, 24, 16, 0.18)';
-  ctx.lineWidth = 1.05;
-  traceSketchRoundRect(ctx, boardX + 4.5, boardY + 4.5, bw - 9, bh - 9, 4.5, boilSeed + 77, 0.5);
-  ctx.stroke();
-
-  [hookLX, hookRX].forEach((hx) => {
-    ctx.fillStyle = '#fffef8';
-    ctx.strokeStyle = '#261810';
-    ctx.lineWidth = 1.7;
-    ctx.beginPath();
-    ctx.arc(hx, boardY + 5, 2.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  });
-
-  // Compact icon + short label ("cách chơi") inside the small board
-  const badgeX = boardX + 24;
-  const badgeY = boardY + bh / 2 + textShiftY;
-  ctx.fillStyle = '#261810';
-  ctx.beginPath();
-  ctx.arc(badgeX, badgeY, 9.5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#fffef8';
-  ctx.font = '700 13px ui-sans-serif, system-ui, -apple-system, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('?', badgeX, badgeY + 0.5);
-
-  ctx.fillStyle = '#261810';
-  ctx.font = isHardcoreMode()
-    ? '400 14.5px "Protest Revolution", Georgia, serif'
-    : '700 14.5px "Mynerve", cursive';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('cách chơi', boardX + 40, boardY + bh / 2 + 2 + textShiftY);
-
-  ctx.restore();
   ctx.restore();
 }
 
@@ -2232,37 +2466,25 @@ export function drawHintAskBubble(
 
   const hintSeed = tile.seed + 521;
   // Bubble shadow
-  ctx.fillStyle = 'rgba(38, 24, 16, 0.15)';
-  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, hintSeed + 1, 0.9);
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.13)';
+  traceSketchBubbleWithTail(ctx, bx + 4, by + 4, bw, bh, 12, hintSeed + 1, 0.9, cx + 4, 'bottom');
   ctx.fill();
 
   // Bubble face
-  ctx.fillStyle = '#fffef8';
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, hintSeed + 2, 1.05);
-  ctx.fill();
-
-  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
-  ctx.beginPath();
-  ctx.moveTo(tailX - 7, by + bh - 1);
-  ctx.lineTo(cx, by + bh + 11);
-  ctx.lineTo(tailX + 7, by + bh - 1);
-  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 254, 248, 0.72)';
+  traceSketchBubbleWithTail(ctx, bx, by, bw, bh, 12, hintSeed + 2, 1.05, cx, 'bottom');
   ctx.fill();
 
   ctx.strokeStyle = '#261810';
   ctx.lineWidth = 2;
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, hintSeed + 2, 1.05);
+  ctx.lineJoin = 'round';
   ctx.stroke();
 
-  ctx.fillStyle = '#fffef8';
-  ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
-  ctx.strokeStyle = '#261810';
-  sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, hintSeed + 5, 0.7, false);
-  sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, hintSeed + 6, 0.7, false);
-
-  // Single-line question text
+  // Single-line question text with intro-like gradual reveal
   ctx.fillStyle = '#261810';
-  drawRichLineCentered(ctx, questionRuns, bx + bw / 2, by + 22, 17);
+  const askKey = `ask:${tile.id}:${questionText}`;
+  const askReveal = advanceRichDialogueReveal(askKey, [questionRuns], Math.round(tile.seed || 0));
+  drawRichLinesTyped(ctx, [questionRuns], bx + bw / 2, by + 22, 22, 17, askReveal, hintSeed);
 
   // Yes / No crisp hand-drawn rectangular choice buttons
   const totalBtnsW = btnW * 2 + btnGap;
@@ -2273,7 +2495,7 @@ export function drawHintAskBubble(
 
   const drawBtn = (rect: HintChoiceRect, label: string, active: boolean, isPrimary: boolean, bSeed: number) => {
     const lift = active ? -1.5 : 0;
-    ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
     traceSketchRoundRect(ctx, rect.x + 2, rect.y + 2.5, rect.w, rect.h, 6, bSeed + 1, 0.85);
     ctx.fill();
 
@@ -2283,7 +2505,7 @@ export function drawHintAskBubble(
         : '#261810'
       : active
         ? '#f6f4e8'
-        : '#fffef8';
+        : 'rgba(255, 254, 248, 0.82)';
     traceSketchRoundRect(ctx, rect.x, rect.y + lift, rect.w, rect.h, 6, bSeed + 2, 0.95);
     ctx.fill();
 
@@ -2832,17 +3054,16 @@ export function drawQuatShoutBubbles(
     ctx.rotate(settleTilt);
     ctx.scale(popScale, popScale);
 
-    // Crisp manga offset ink shadow
+    // Soft manga offset ink shadow
     ctx.save();
     ctx.translate(4, 5);
-    ctx.fillStyle = '#261810';
-    ctx.globalAlpha = alpha * 0.85;
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
     traceMangaShoutBubble(ctx, coreW, coreH, b.seed, tailLocal);
     ctx.fill();
     ctx.restore();
 
-    // Main bright white comic burst balloon + bold black ink border
-    ctx.fillStyle = '#fffef8';
+    // Semi-transparent comic burst balloon + bold ink border
+    ctx.fillStyle = 'rgba(255, 254, 248, 0.74)';
     traceMangaShoutBubble(ctx, coreW, coreH, b.seed, tailLocal);
     ctx.fill();
     ctx.strokeStyle = '#261810';
@@ -3641,33 +3862,19 @@ export function drawPagedDialogueBubble(
 
   const dlgSeed = Math.round(tiles[0].seed + bw + 333);
   // Drop shadow
-  ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
-  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, dlgSeed + 1, 0.9);
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.14)';
+  traceSketchBubbleWithTail(ctx, bx + 4, by + 4, bw, bh, 12, dlgSeed + 1, 0.9, cx + 4, 'bottom');
   ctx.fill();
 
   // Bubble fill & tail
-  ctx.fillStyle = '#fffef8';
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
-  ctx.fill();
-
-  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
-  ctx.beginPath();
-  ctx.moveTo(tailX - 7, by + bh - 1);
-  ctx.lineTo(cx, by + bh + 11);
-  ctx.lineTo(tailX + 7, by + bh - 1);
-  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 254, 248, 0.72)';
+  traceSketchBubbleWithTail(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1, cx, 'bottom');
   ctx.fill();
 
   ctx.strokeStyle = '#261810';
   ctx.lineWidth = 2.1;
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
+  ctx.lineJoin = 'round';
   ctx.stroke();
-
-  ctx.fillStyle = '#fffef8';
-  ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
-  ctx.strokeStyle = '#261810';
-  sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, dlgSeed + 5, 0.7, false);
-  sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, dlgSeed + 6, 0.7, false);
 
   // Previous / Next clickable arrow buttons flanking the text
   const arrowY = by + (bh - arrowH) / 2;
@@ -3688,7 +3895,7 @@ export function drawPagedDialogueBubble(
     ctx.globalAlpha *= enabled ? 1 : 0.28;
     const lift = enabled && hovered ? -1.2 : 0;
 
-    ctx.fillStyle = enabled && hovered ? '#261810' : '#fffef8';
+    ctx.fillStyle = enabled && hovered ? '#261810' : 'rgba(255, 254, 248, 0.82)';
     ctx.strokeStyle = '#261810';
     ctx.lineWidth = 1.7;
     traceSketchRoundRect(ctx, rect.x, rect.y + lift, rect.w, rect.h, 7, aSeed, 0.95);
@@ -3714,20 +3921,49 @@ export function drawPagedDialogueBubble(
   drawArrowBtn(prevRect, 'prev', canPrev, hoveredArrow === 'prev', dlgSeed + 41);
   drawArrowBtn(nextRect, 'next', canNext, hoveredArrow === 'next', dlgSeed + 51);
 
-  // Dialogue text centered between the two arrows
+  // Dialogue text centered between the two arrows with intro-like gradual reveal
   ctx.fillStyle = '#261810';
   const startY = by + bh / 2 - ((lineCount - 1) * lineH) / 2 + 1;
+  const pagedKey = `paged:${tiles.map((t) => t.id).sort().join(',')}:${step}:${text}`;
+  const pagedVoiceSeed = Math.round((tiles[0].seed || 0) + step * 7);
   if (useCustom && customFont) {
-    ctx.font = `400 ${fontSize}px ${customFont}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (let i = 0; i < wrappedCustomLines.length; i++) {
-      ctx.fillText(wrappedCustomLines[i], bx + bw / 2, startY + i * lineH);
-    }
+    const customExisting = dialogueRevealMap.get(pagedKey);
+    const customEntry = customExisting
+      ? advanceDialogueReveal(pagedKey, customExisting.graphemes, customExisting.boldFlags, pagedVoiceSeed)
+      : (() => {
+          const gs: string[] = [];
+          const bf: boolean[] = [];
+          for (const line of wrappedCustomLines) {
+            for (const g of segmentDialogueGraphemes(line)) {
+              gs.push(g);
+              bf.push(true);
+            }
+          }
+          return advanceDialogueReveal(pagedKey, gs, bf, pagedVoiceSeed);
+        })();
+    drawCustomLinesTyped(
+      ctx,
+      wrappedCustomLines,
+      bx + bw / 2,
+      startY,
+      lineH,
+      fontSize,
+      customFont,
+      customEntry,
+      dlgSeed
+    );
   } else {
-    for (let i = 0; i < wrappedRichLines.length; i++) {
-      drawRichLineCentered(ctx, wrappedRichLines[i], bx + bw / 2, startY + i * lineH, fontSize);
-    }
+    const pagedReveal = advanceRichDialogueReveal(pagedKey, wrappedRichLines, pagedVoiceSeed);
+    drawRichLinesTyped(
+      ctx,
+      wrappedRichLines,
+      bx + bw / 2,
+      startY,
+      lineH,
+      fontSize,
+      pagedReveal,
+      dlgSeed
+    );
   }
 
   ctx.restore();
@@ -3784,32 +4020,18 @@ export function drawChoiceDialogueBubble(
   ctx.translate(-clampedCx, -(by + bh));
 
   const dlgSeed = Math.round(tiles[0].seed + bw + 419);
-  ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
-  traceSketchRoundRect(ctx, bx + 4, by + 4, bw, bh, 12, dlgSeed + 1, 0.9);
+  ctx.fillStyle = 'rgba(38, 24, 16, 0.14)';
+  traceSketchBubbleWithTail(ctx, bx + 4, by + 4, bw, bh, 12, dlgSeed + 1, 0.9, cx + 4, 'bottom');
   ctx.fill();
 
-  ctx.fillStyle = '#fffef8';
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
-  ctx.fill();
-
-  const tailX = Math.max(bx + 18, Math.min(bx + bw - 18, cx));
-  ctx.beginPath();
-  ctx.moveTo(tailX - 7, by + bh - 1);
-  ctx.lineTo(cx, by + bh + 11);
-  ctx.lineTo(tailX + 7, by + bh - 1);
-  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 254, 248, 0.72)';
+  traceSketchBubbleWithTail(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1, cx, 'bottom');
   ctx.fill();
 
   ctx.strokeStyle = '#261810';
   ctx.lineWidth = 2.1;
-  traceSketchRoundRect(ctx, bx, by, bw, bh, 12, dlgSeed + 2, 1.1);
+  ctx.lineJoin = 'round';
   ctx.stroke();
-
-  ctx.fillStyle = '#fffef8';
-  ctx.fillRect(tailX - 6, by + bh - 2, 12, 4);
-  ctx.strokeStyle = '#261810';
-  sketchLine(ctx, tailX - 7, by + bh, cx, by + bh + 11, dlgSeed + 5, 0.7, false);
-  sketchLine(ctx, cx, by + bh + 11, tailX + 7, by + bh, dlgSeed + 6, 0.7, false);
 
   // Back arrow button on left
   const prevRect: HintChoiceRect = {
@@ -3821,7 +4043,7 @@ export function drawChoiceDialogueBubble(
   {
     const hovered = hoveredControl === 'prev';
     const lift = hovered ? -1.2 : 0;
-    ctx.fillStyle = hovered ? '#261810' : '#fffef8';
+    ctx.fillStyle = hovered ? '#261810' : 'rgba(255, 254, 248, 0.82)';
     ctx.strokeStyle = '#261810';
     ctx.lineWidth = 1.7;
     traceSketchRoundRect(ctx, prevRect.x, prevRect.y + lift, prevRect.w, prevRect.h, 7, dlgSeed + 41, 0.95);
@@ -3838,14 +4060,27 @@ export function drawChoiceDialogueBubble(
     sketchLine(ctx, acx - 3, acy, acx + 2.5, acy + 5, dlgSeed + 44, 0.55, false);
   }
 
-  // Wrapped question text centered beside back arrow
+  // Wrapped question text centered beside back arrow with intro-like gradual reveal
   const textBoil = isLineBoilEnabled() ? getLineBoilFrame() : 0;
   const textShiftY = textBoil === 1 ? -0.5 : textBoil === 2 ? 0.5 : 0;
   const textAreaCenterX = bx + padX + arrowW + sideGap + (bw - padX * 2 - arrowW - sideGap) / 2;
   ctx.fillStyle = '#261810';
-  wrappedLines.forEach((lineRuns, li) => {
-    drawRichLineCentered(ctx, lineRuns, textAreaCenterX, by + topPad + li * lineH + lineH * 0.55 + textShiftY, 16.5);
-  });
+  const choiceKey = `choice:${tiles.map((t) => t.id).sort().join(',')}:${text}`;
+  const choiceReveal = advanceRichDialogueReveal(
+    choiceKey,
+    wrappedLines,
+    Math.round(tiles[0].seed || 0)
+  );
+  drawRichLinesTyped(
+    ctx,
+    wrappedLines,
+    textAreaCenterX,
+    by + topPad + lineH * 0.55,
+    lineH,
+    16.5,
+    choiceReveal,
+    dlgSeed
+  );
 
   // Yes / No sketch buttons
   const totalBtnsW = btnW * 2 + btnGap;
@@ -3856,7 +4091,7 @@ export function drawChoiceDialogueBubble(
 
   const drawBtn = (rect: HintChoiceRect, label: string, active: boolean, isPrimary: boolean, bSeed: number) => {
     const lift = active ? -1.5 : 0;
-    ctx.fillStyle = 'rgba(38, 24, 16, 0.2)';
+    ctx.fillStyle = 'rgba(38, 24, 16, 0.18)';
     traceSketchRoundRect(ctx, rect.x + 2, rect.y + 2.5, rect.w, rect.h, 6, bSeed + 1, 0.85);
     ctx.fill();
 
@@ -3866,7 +4101,7 @@ export function drawChoiceDialogueBubble(
         : '#261810'
       : active
         ? '#f6f4e8'
-        : '#fffef8';
+        : 'rgba(255, 254, 248, 0.82)';
     traceSketchRoundRect(ctx, rect.x, rect.y + lift, rect.w, rect.h, 6, bSeed + 2, 0.95);
     ctx.fill();
 

@@ -54,7 +54,6 @@ import {
   drawCaSacFriedFish,
   drawCatSandGrains,
   drawQuoShadowSwipe,
-  drawRoom2GuideSignboard,
   drawTuaSacWaterDrops,
   drawTuaSacWaterPools,
   drawChoiceDialogueBubble,
@@ -79,7 +78,6 @@ import {
   drawWordAuraAndGlow,
   drawWordOutline,
   FireParticle,
-  getRoom2GuideSignboardRect,
   getWaterDepthAt,
   getWaterPoolMaxDepth,
   HintChoiceRect,
@@ -166,16 +164,25 @@ const SwipeableDictToast: React.FC<SwipeableDictToastProps> = ({
       dragConstraints={{ left: 0, right: 260 }}
       dragElastic={{ left: 0.08, right: 0.9 }}
       dragSnapToOrigin
-      initial={{ opacity: 0, scale: 0.86, x: 40, y: 18 }}
+      initial={{ opacity: 0, scale: 0.78, x: 56, y: 14, rotate: 4 }}
       animate={{ opacity: 1, scale: 1, x: 0, y: 0, rotate: 0 }}
       exit={{
         opacity: 0,
-        x: 260,
-        rotate: 5,
-        scale: 0.94,
-        transition: { duration: 0.32, ease: [0.4, 0, 0.9, 0.3] },
+        x: 240,
+        y: -6,
+        rotate: 7,
+        scale: 0.88,
+        transition: { duration: 0.28, ease: [0.4, 0, 0.9, 0.3] },
       }}
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      whileHover={{ scale: 1.03, y: -2, rotate: -0.8 }}
+      whileTap={{ scale: 0.97 }}
+      transition={{
+        layout: { type: 'spring', stiffness: 420, damping: 30 },
+        type: 'spring',
+        stiffness: 420,
+        damping: 24,
+        mass: 0.8,
+      }}
       onDragStart={() => {
         draggedRef.current = true;
       }}
@@ -215,7 +222,14 @@ const SwipeableDictToast: React.FC<SwipeableDictToastProps> = ({
           <div className="text-[11.5px] sm:text-[13px] font-bold leading-tight text-[#261810] truncate">
             {item.entry.title}
           </div>
-          <BookOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 text-[#594030]" strokeWidth={2.2} />
+          <motion.span
+            initial={{ rotate: -14, scale: 0.72 }}
+            animate={{ rotate: [0, -10, 7, -4, 0], scale: 1 }}
+            transition={{ duration: 0.52, ease: 'easeOut', delay: 0.06 }}
+            className="inline-flex shrink-0"
+          >
+            <BookOpen className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#594030]" strokeWidth={2.2} />
+          </motion.span>
         </div>
         <div className="mt-0.5 space-y-0.5 text-[9.5px] sm:text-[11px] leading-tight text-[#312016] overflow-hidden line-clamp-1">
           {item.entry.meanings.map((m, idx) => (
@@ -576,6 +590,7 @@ interface GameCanvasProps {
   hardcoreLostHintShown?: boolean;
   onHardcoreLostPlayer?: (lost: boolean) => void;
   onHardcoreFirstTimeLost?: () => void;
+  onHardcoreRoom1ToNormal?: () => void;
   hardcoreSplitActive?: boolean;
   onHardcoreSplitActiveChange?: (active: boolean) => void;
   hardcoreShootRef?: React.MutableRefObject<((vec: { x: number; y: number }) => void) | null>;
@@ -606,6 +621,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   hardcoreLostHintShown = false,
   onHardcoreLostPlayer,
   onHardcoreFirstTimeLost,
+  onHardcoreRoom1ToNormal,
   hardcoreSplitActive = false,
   onHardcoreSplitActiveChange,
   hardcoreShootRef,
@@ -668,8 +684,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onHardcoreLostPlayerRef.current = onHardcoreLostPlayer;
   const onHardcoreFirstTimeLostRef = useRef(onHardcoreFirstTimeLost);
   onHardcoreFirstTimeLostRef.current = onHardcoreFirstTimeLost;
+  const onHardcoreRoom1ToNormalRef = useRef(onHardcoreRoom1ToNormal);
+  onHardcoreRoom1ToNormalRef.current = onHardcoreRoom1ToNormal;
   const onHardcoreSplitActiveChangeRef = useRef(onHardcoreSplitActiveChange);
   onHardcoreSplitActiveChangeRef.current = onHardcoreSplitActiveChange;
+  const [currentRoomState, setCurrentRoomState] = useState<1 | 2 | 3 | 4>(1);
+  const [hcRoom1WarnDismissed, setHcRoom1WarnDismissed] = useState(false);
   const [hcLostBanner, setHcLostBanner] = useState(false);
   const [hcPeelDir, setHcPeelDir] = useState<'up' | 'down'>('up');
   const hcPeelDirRef = useRef<'up' | 'down'>('up');
@@ -881,7 +901,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     activePointerType: string;
     pointerInsideCanvas: boolean;
     hoveredTileId: string | null;
-    hoveredGuideSign: boolean;
     floorSteering: boolean;
     steerClientX: number;
     steerClientY: number;
@@ -1028,6 +1047,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     acAnim: number;
     acTiles: LetterTile[];
     acStep: number;
+    acFinishedDialogue: boolean;
     acPrevRect: HintChoiceRect | null;
     acNextRect: HintChoiceRect | null;
     hoveredAcArrow: 'prev' | 'next' | null;
@@ -1095,6 +1115,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     lastHitSoundAt: number;
     lastWallSoundAt: number;
     lastHoverSoundAt: number;
+    playerWallBlockedX: boolean;
+    playerWallBlockedY: boolean;
+    dragWallClamped: boolean;
     hadQ3Hint: boolean;
     hadAnyQua: boolean;
     hadDoor1Open: boolean;
@@ -1150,7 +1173,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     activePointerType: 'mouse',
     pointerInsideCanvas: false,
     hoveredTileId: null,
-    hoveredGuideSign: false,
     floorSteering: false,
     steerClientX: 0,
     steerClientY: 0,
@@ -1257,6 +1279,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     acAnim: 0,
     acTiles: [],
     acStep: 0,
+    acFinishedDialogue: false,
     acPrevRect: null,
     acNextRect: null,
     hoveredAcArrow: null,
@@ -1307,6 +1330,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     lastHitSoundAt: 0,
     lastWallSoundAt: 0,
     lastHoverSoundAt: 0,
+    playerWallBlockedX: false,
+    playerWallBlockedY: false,
+    dragWallClamped: false,
     hadQ3Hint: false,
     hadAnyQua: false,
     hadDoor1Open: false,
@@ -1349,8 +1375,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     hcMagnetTarget: null,
   });
 
+  const isAcSpotlightLocked = useCallback((): boolean => {
+    const s = stateRef.current;
+    if (s.hasCompletedTac || s.acTiles.length === 0) return false;
+    if (s.acFinishedDialogue || s.acStep >= AC_DIALOGUE_LINES.length - 1) return false;
+    const z = getTileDragZone(s.acTiles[0].y, WORLD_CONFIG, s.acTiles[0].char);
+    if (s.currentRoom === 1) return z === 'room1' || (!s.lockedDoor1 && z === 'hallway');
+    if (s.currentRoom === 2) return z === 'room2' || z === 'hallway' || (!s.lockedDoor2 && z === 'hallway2');
+    if (s.currentRoom === 3) return z === 'room3' || z === 'hallway2' || (!s.lockedDoor3 && z === 'hallway3');
+    return z === 'room4' || z === 'hallway3';
+  }, []);
+
   const setHcSplitMode = useCallback((next: boolean) => {
     const s = stateRef.current;
+    if (next && isAcSpotlightLocked()) return;
     if (s.hcSplitMode === next) return;
     s.hcSplitMode = next;
     s.hcAimDragging = false;
@@ -1370,11 +1408,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
     }
     onHardcoreSplitActiveChangeRef.current?.(s.hcSplitMode);
-  }, []);
+  }, [isAcSpotlightLocked]);
 
   const fireHcSelectedTile = useCallback((dirX: number, dirY: number) => {
     const s = stateRef.current;
-    if (!hardcoreModeRef.current || !s.hcSplitMode) return;
+    if (!hardcoreModeRef.current || !s.hcSplitMode || isAcSpotlightLocked()) return;
     const mag = Math.hypot(dirX, dirY);
     if (mag < 0.12) {
       s.hcAimDragging = false;
@@ -1415,7 +1453,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       hasCompletedTac: s.hasCompletedTac,
       hasSeenAc: s.hasSeenAc,
     });
-  }, [setHcSplitMode]);
+  }, [setHcSplitMode, isAcSpotlightLocked]);
 
   useEffect(() => {
     if (hardcoreShootRef) {
@@ -1426,7 +1464,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (hardcoreCycleTileRef) {
       hardcoreCycleTileRef.current = () => {
         const s = stateRef.current;
-        if (!s.hcSplitMode) return;
+        if (!s.hcSplitMode || isAcSpotlightLocked()) return;
         const groups = computeWordGroups(s.tiles, WORLD_CONFIG, null);
         const pg = groups.find((g) => g.isFirstPerson);
         if (!pg || pg.tiles.length < 2) return;
@@ -1440,7 +1478,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (hardcoreShootRef) hardcoreShootRef.current = null;
       if (hardcoreCycleTileRef) hardcoreCycleTileRef.current = null;
     };
-  }, [hardcoreShootRef, hardcoreCycleTileRef, fireHcSelectedTile]);
+  }, [hardcoreShootRef, hardcoreCycleTileRef, fireHcSelectedTile, isAcSpotlightLocked]);
 
   useEffect(() => {
     if (hardcoreSplitActive !== stateRef.current.hcSplitMode) {
@@ -1554,6 +1592,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.acAnim = acGroup ? 1 : 0;
     s.acTiles = acGroup ? [...acGroup.tiles] : [];
     s.acStep = 0;
+    s.acFinishedDialogue = false;
     s.acPrevRect = null;
     s.acNextRect = null;
     s.hoveredAcArrow = null;
@@ -1695,7 +1734,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               ? 'room2'
               : 'room1';
       s.hoveredTileId = null;
-      s.hoveredGuideSign = false;
       s.floorSteering = false;
       s.steerClientX = 0;
       s.steerClientY = 0;
@@ -1717,6 +1755,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       s.cameraY = camY;
       tileVelRef.current.clear();
       clearCamMotionBlur();
+      setCurrentRoomState(room);
+      if (room === 1) setHcRoom1WarnDismissed(false);
       onRoomChangeRef.current?.(room);
       s.history = [
         makeHistoryFrame(
@@ -1853,7 +1893,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     setHcLostBanner(false);
     onHardcoreSplitActiveChangeRef.current?.(false);
     onHardcoreLostPlayerRef.current?.(false);
-    s.hoveredGuideSign = false;
     s.hasSteeredTa = alreadySteered;
     s.taHintAnim = alreadySteered ? 0 : 1;
     s.currentRoom = initialRoom;
@@ -1872,6 +1911,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.cameraY = initCamY;
     tileVelRef.current.clear();
     clearCamMotionBlur();
+    setCurrentRoomState(initialRoom);
+    setHcRoom1WarnDismissed(false);
     onRoomChangeRef.current?.(initialRoom);
     s.history = [
       makeHistoryFrame(
@@ -2185,6 +2226,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               }
             }
             if (prevRoom !== s.currentRoom) {
+              setCurrentRoomState(s.currentRoom);
               showBanner(`màn ${s.currentRoom}`);
               onRoomChangeRef.current?.(s.currentRoom);
             }
@@ -2201,7 +2243,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.firstPersonNoticeWord = null;
           s.firstPersonNoticeTimer = 0;
           s.firstPersonNoticeAnim = 0;
-          s.hoveredGuideSign = false;
           s.room1NoPlayerTimer = 0;
           s.room1NoPlayerHintAnim = 0;
           s.hadRoom1NoPlayerHint = false;
@@ -2237,6 +2278,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.lastUtGroupId = restoredGroups.find((g) => g.isUt)?.id ?? null;
           s.lastTacGroupId = restoredGroups.find((g) => g.isTac)?.id ?? null;
           s.lastAcGroupId = restoredGroups.find((g) => g.isAc)?.id ?? null;
+          s.acFinishedDialogue = s.acStep >= AC_DIALOGUE_LINES.length - 1;
           s.lastCaGroupId = restoredGroups.find((g) => g.isCa)?.id ?? null;
           s.lastCaSacGroupId = restoredGroups.find((g) => g.isCaSac)?.id ?? null;
           s.lastCatGroupId = restoredGroups.find((g) => g.isCat)?.id ?? null;
@@ -2400,6 +2442,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             discoveredWords: merged,
           };
           onDiscoverWordsRef.current(newlyDiscovered);
+          soundFX.playWordDiscovered();
           const achList = savedProgressRef.current.achievements ?? [];
           const mergedSet = new Set(merged);
           const allWordsDone = ALL_DISCOVERABLE_WORDS.every((w) => mergedSet.has(w));
@@ -2516,6 +2559,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.hasSeenAc = true;
           if (acGroup.id !== s.lastAcGroupId) {
             s.acStep = 0;
+            s.acFinishedDialogue = false;
+            s.activePointerId = null;
+            s.drag = null;
+            s.floorSteering = false;
+            s.sandDragging = false;
+            s.hcAimDragging = false;
+            s.velX = 0;
+            s.velY = 0;
+            if (s.hcSplitMode) {
+              setHcSplitMode(false);
+            }
             soundFX.playDevilLaugh();
           }
         }
@@ -3088,6 +3142,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       s.acAnim += ((hasAc ? 1 : 0) - s.acAnim) * animLerp;
       if (s.acAnim < 0.01 && !hasAc) {
         s.acTiles = [];
+        s.acFinishedDialogue = false;
         s.acPrevRect = null;
         s.acNextRect = null;
         s.hoveredAcArrow = null;
@@ -3769,16 +3824,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         let targetVx = 0;
         let targetVy = 0;
 
+        const acLocked = isAcSpotlightLocked();
         const joy = joystickRef?.current;
         const joyMag = joy ? Math.hypot(joy.x, joy.y) : 0;
         const joyDrivingAim = Boolean(hardcoreModeRef.current && s.hcSplitMode);
-        if (playerTiles.length >= 2 && joy && joyMag > 0.08 && !joyDrivingAim) {
+        if (!acLocked && playerTiles.length >= 2 && joy && joyMag > 0.08 && !joyDrivingAim) {
           const clampedMag = Math.min(1, joyMag);
           const speed = 270 * clampedMag;
           targetVx = (joy.x / joyMag) * speed;
           targetVy = (joy.y / joyMag) * speed;
           s.hasSteeredTa = true;
-        } else if (playerTiles.length >= 2 && s.floorSteering && !s.hcAimDragging) {
+        } else if (!acLocked && playerTiles.length >= 2 && s.floorSteering && !s.hcAimDragging) {
           const steerCoords = resolvePointerClientCoords(
             s.activePointerType,
             s.steerClientX,
@@ -3809,7 +3865,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const velLerp = 1 - Math.exp((isSteering ? -13 : -3.4) * dt);
         s.velX += (targetVx - s.velX) * velLerp;
         s.velY += (targetVy - s.velY) * velLerp;
-        if (Math.hypot(s.velX, s.velY) < 2.5 && !isSteering) {
+        if (acLocked || (Math.hypot(s.velX, s.velY) < 2.5 && !isSteering)) {
           s.velX = 0;
           s.velY = 0;
         }
@@ -3827,7 +3883,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const subDt = dt / SUBSTEPS;
 
         const canPlacePlayerWalls = (tryDx: number, tryDy: number): boolean => {
-          if (s.tacCutscene || s.room1GateCutscene || playerTiles.length < 2) return false;
+          if (s.tacCutscene || s.room1GateCutscene || acLocked || playerTiles.length < 2) return false;
           const activePlayerTiles = playerTiles.filter((t) => playerIds.has(t.id));
           if (activePlayerTiles.length < 2) return false;
 
@@ -4018,7 +4074,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             bounceSpeed = Math.max(bounceSpeed, Math.abs(t.flyVy ?? 0));
             t.flyVy = -Math.abs(t.flyVy ?? 0) * WALL_E;
           }
-          if (bounceSpeed > 45 && now - s.lastWallSoundAt > 65) {
+          if (bounceSpeed > 18 && now - s.lastWallSoundAt > 60) {
             s.lastWallSoundAt = now;
             soundFX.playWallBounce(bounceSpeed);
           }
@@ -4119,9 +4175,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 playerTiles.forEach((t) => {
                   if (playerIds.has(t.id)) t.x += appliedDx;
                 });
+                s.playerWallBlockedX = false;
               } else {
+                const preSpeedX = Math.abs(s.velX);
+                if (!s.playerWallBlockedX && preSpeedX > 45) {
+                  soundFX.playPlayerWallBump(preSpeedX);
+                  s.playerWallBlockedX = true;
+                }
                 s.velX = 0;
               }
+            } else {
+              s.playerWallBlockedX = false;
             }
             if (taDy !== 0) {
               let appliedDy = 0;
@@ -4138,10 +4202,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 playerTiles.forEach((t) => {
                   if (playerIds.has(t.id)) t.y += appliedDy;
                 });
+                s.playerWallBlockedY = false;
               } else {
+                const preSpeedY = Math.abs(s.velY);
+                if (!s.playerWallBlockedY && preSpeedY > 45) {
+                  soundFX.playPlayerWallBump(preSpeedY);
+                  s.playerWallBlockedY = true;
+                }
                 s.velY = 0;
               }
+            } else {
+              s.playerWallBlockedY = false;
             }
+          } else {
+            s.playerWallBlockedX = false;
+            s.playerWallBlockedY = false;
           }
 
           if (s.aSacPanic) {
@@ -4775,7 +4850,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 }
 
                 const impact = Math.abs(velAlongNormal);
-                if (impact > 40 && now - s.lastHitSoundAt > 55) {
+                if (impact > 16 && now - s.lastHitSoundAt > 50) {
                   s.lastHitSoundAt = now;
                   soundFX.playBilliardHit(impact);
                 }
@@ -5643,6 +5718,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             targetCamY = 0;
             if (s.currentRoom !== 1) {
               s.currentRoom = 1;
+              setCurrentRoomState(1);
               onRoomChangeRef.current?.(1);
               showBanner('màn 1');
               soundFX.playRoomEnter();
@@ -5696,7 +5772,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             targetCamY = ROOM2_CAMERA_Y;
             if (s.currentRoom !== 2) {
               const cameFromRoom1 = s.currentRoom === 1;
+              const wasHardcoreInRoom1 = cameFromRoom1 && hardcoreModeRef.current;
               s.currentRoom = 2;
+              setCurrentRoomState(2);
               onRoomChangeRef.current?.(2);
               if (!s.lockedDoor1) {
                 s.lockedDoor1 = true;
@@ -5706,6 +5784,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               soundFX.playRoomEnter();
               if (cameFromRoom1) {
                 triggerAchievement('toi biet noi tieng viet', 1);
+              }
+              if (wasHardcoreInRoom1) {
+                hardcoreModeRef.current = false;
+                s.hcSplitMode = false;
+                s.hcSelectedTileId = null;
+                s.hcAimDragging = false;
+                s.hcAimDirX = 0;
+                s.hcAimDirY = 0;
+                s.hcMagnetTarget = null;
+                s.hcLostPlayerNotified = false;
+                s.hcLostTimer = 0;
+                setHcLostBanner(false);
+                onHardcoreLostPlayerRef.current?.(false);
+                onHardcoreSplitActiveChangeRef.current?.(false);
+                onHardcoreRoom1ToNormalRef.current?.();
               }
               onSaveProgressRef.current({
                 currentRoom: 2,
@@ -5722,6 +5815,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             targetCamY = ROOM3_CAMERA_Y;
             if (s.currentRoom !== 3) {
               s.currentRoom = 3;
+              setCurrentRoomState(3);
               onRoomChangeRef.current?.(3);
               s.lockedDoor1 = true;
               if (!s.lockedDoor2) {
@@ -5745,6 +5839,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             targetCamY = ROOM4_CAMERA_Y;
             if (s.currentRoom !== 4) {
               s.currentRoom = 4;
+              setCurrentRoomState(4);
               onRoomChangeRef.current?.(4);
               s.lockedDoor1 = true;
               s.lockedDoor2 = true;
@@ -5872,6 +5967,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           tile.vy += (tile.y - tile.vy) * tileLerp;
         }
         tile.z += (tile.targetZ - tile.z) * tileLerp;
+        if (
+          prevZ >= 2.2 &&
+          tile.z < 2.2 &&
+          tile.targetZ === 0 &&
+          s.drag?.tileId !== tile.id &&
+          !s.waterSubmergedIds.has(tile.id)
+        ) {
+          soundFX.playTileLand(prevZ);
+        }
         tile.scale += (1 - tile.scale) * tileLerp;
         if (tile.trail.length > 0) tile.trail.length = 0;
 
@@ -5971,9 +6075,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const viewTop = s.cameraY - 160;
       const viewBot = s.cameraY + VIEW_H + 160;
-      if (cfg.room2Top - 35 <= viewBot && cfg.room2Top + 95 >= viewTop) {
-        drawRoom2GuideSignboard(ctx, cfg, s.hoveredGuideSign, timeSec);
-      }
       const isTileVisible = (t: LetterTile) =>
         t.vy - t.z + cfg.tileSize + cfg.tileDepth >= viewTop && t.vy - t.z - 50 <= viewBot;
 
@@ -6671,7 +6772,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       const minBubbleTopY = s.cameraY + 12;
-      beginSpeechBubbleFrame();
+      beginSpeechBubbleFrame(
+        timeSec,
+        isActiveRef.current && !isPausedRef.current && outcomeRef.current === 'PLAYING',
+        slowerSpeedRef.current
+      );
       if (!s.tacCutscene && !s.room1GateCutscene) {
         // Draw player ("ta" / first-person) bubble first so it anchors cleanly at its natural height above the player
         if (
@@ -7519,14 +7624,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         (g) => g.isQua && getTileDragZone(g.tiles[0].y, WORLD_CONFIG) === 'room1'
       ) &&
       s.passageAnim > 0.7;
+    const desiredX = wx - s.drag.offsetX;
+    const desiredY = wy - s.drag.offsetY;
     const clamped = clampTileToRoom(
-      wx - s.drag.offsetX,
-      wy - s.drag.offsetY,
+      desiredX,
+      desiredY,
       WORLD_CONFIG,
       s.dragZone,
       passageOpen,
       dragged.char
     );
+    const hitDragWall =
+      Math.abs(clamped.x - desiredX) > 1.5 || Math.abs(clamped.y - desiredY) > 1.5;
+    if (hitDragWall && !s.dragWallClamped) {
+      soundFX.playDragCollision(Math.hypot(s.dragVelX, s.dragVelY), true);
+    }
+    s.dragWallClamped = hitDragWall;
+
     dragged.x = clamped.x;
     dragged.y = clamped.y;
     dragged.vx = clamped.x;
@@ -7571,6 +7685,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           if (pushedAnySand) {
             s.sandActive = true;
             s.sandSorted = false;
+            if (moveDist >= 3 && now - s.lastSandSoundAt > 120) {
+              s.lastSandSoundAt = now;
+              soundFX.playSandRustle();
+            }
           }
         }
 
@@ -7608,6 +7726,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       WORLD_CONFIG,
       s.dragZone
     );
+    if (
+      rawSnap &&
+      (!s.drag.snap ||
+        s.drag.snap.targetTileId !== rawSnap.targetTileId ||
+        s.drag.snap.insertAfterId !== rawSnap.insertAfterId ||
+        s.drag.snap.insertBeforeId !== rawSnap.insertBeforeId ||
+        s.drag.snap.kind !== rawSnap.kind)
+    ) {
+      soundFX.playSnapPreview();
+    }
     s.drag.snap = rawSnap;
   };
 
@@ -7642,6 +7770,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       s.hoveredAcArrow = null;
     }
 
+    if (isAcSpotlightLocked()) {
+      s.hoveredTileId = null;
+      s.caSacFishHovered = false;
+      if (s.floorCandy) s.floorCandy.hovered = false;
+      return;
+    }
+
     if (s.floorCandy) {
       s.floorCandy.hovered =
         isZoneInCurrentRoom(getTileDragZone(s.floorCandy.y, WORLD_CONFIG, 'a')) &&
@@ -7650,15 +7785,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     s.caSacFishHovered = isOverCaSacFish(wx, wy);
 
-    s.hoveredGuideSign =
-      outcomeRef.current === 'PLAYING' &&
-      !s.hoveredQ3Choice &&
-      !s.hoveredAcArrow &&
-      s.currentRoom === 2 &&
-      inChoiceRect(getRoom2GuideSignboardRect(WORLD_CONFIG), wx, wy);
-
     // Gentle cursor swipe on sand pile or water puddle lets player scatter particles playfully on hover
-    if ((s.catGrains.length > 0 || hasAnyPoolWater(s.waterPools)) && !s.hoveredAcArrow && !s.hoveredQ3Choice && !s.hoveredGuideSign) {
+    if ((s.catGrains.length > 0 || hasAnyPoolWater(s.waterPools)) && !s.hoveredAcArrow && !s.hoveredQ3Choice) {
       const prev = s.lastSandPointer ?? { x: wx, y: wy };
       const dist = Math.hypot(wx - prev.x, wy - prev.y);
       if (dist > 4) {
@@ -7674,7 +7802,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       outcomeRef.current === 'PLAYING' &&
       !s.hoveredQ3Choice &&
       !s.hoveredAcArrow &&
-      !s.hoveredGuideSign &&
       !s.caSacFishHovered &&
       !s.floorCandy?.hovered
         ? hitTestTile(wx, wy)
@@ -7728,7 +7855,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     // Hardcore Mode: right-click toggles temporary split mode
     if (e.pointerType === 'mouse' && e.button === 2) {
-      if (hardcoreModeRef.current && !s.tacCutscene && !s.room1GateCutscene) {
+      if (hardcoreModeRef.current && !s.tacCutscene && !s.room1GateCutscene && !isAcSpotlightLocked()) {
         e.preventDefault();
         soundFX.playPickup();
         setHcSplitMode(!s.hcSplitMode);
@@ -7845,10 +7972,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (inChoiceRect(s.acNextRect, wx, wy)) {
         if (s.acStep < AC_DIALOGUE_LINES.length - 1) {
           s.acStep += 1;
+          if (s.acStep >= AC_DIALOGUE_LINES.length - 1) {
+            s.acFinishedDialogue = true;
+          }
           soundFX.playDialoguePage();
         }
         return;
       }
+    }
+
+    if (isAcSpotlightLocked()) {
+      return;
     }
 
     if (s.currentRoom === 3 && s.q3HintPhase === 'asking' && s.q3PromptAnim > 0.35) {
@@ -7876,16 +8010,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       Math.hypot(wx - s.floorCandy.x, wy - s.floorCandy.y) <= 32
     ) {
       collectFloorCandy();
-      return;
-    }
-
-    if (
-      s.currentRoom === 2 &&
-      inChoiceRect(getRoom2GuideSignboardRect(WORLD_CONFIG), wx, wy)
-    ) {
-      guideBackdropPointerIdRef.current = null;
-      soundFX.playModalToggle(true);
-      setGuideSignOpen(true);
       return;
     }
 
@@ -8039,6 +8163,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       syncRoom1GateHover(wx, wy);
       return;
     }
+    if (isAcSpotlightLocked()) {
+      updateHoverAtWorld(wx, wy);
+      return;
+    }
 
     if (s.hcAimDragging && hardcoreModeRef.current && s.hcSplitMode) {
       const target = s.tiles.find((t) => t.id === s.hcSelectedTileId);
@@ -8092,9 +8220,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       return;
     }
 
-    if (s.rewind || s.tacCutscene) {
+    if (s.rewind || s.tacCutscene || isAcSpotlightLocked()) {
       s.floorSteering = false;
       s.drag = null;
+      s.hcAimDragging = false;
       return;
     }
 
@@ -8236,6 +8365,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       });
     }
     s.drag = null;
+    s.dragWallClamped = false;
   };
   finishPointerRef.current = (pointerId) => finishPointerInteraction(pointerId, canvasRef.current);
 
@@ -8472,18 +8602,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       </AnimatePresence>
 
       {/* Stacked fixed-size dictionary notification cards at bottom-right above the bookmark tab */}
-      {dictToasts.length > 0 && !expandedDict && (
-        <div
-          className={`pointer-events-none fixed right-2.5 sm:right-3.5 z-30 flex flex-col-reverse items-end gap-2 ${
-            joystickVisible && hardcoreMode
-              ? hardcoreSplitActive
-                ? 'bottom-[168px] max-h-[calc(100%-184px)]'
-                : 'bottom-[124px] max-h-[calc(100%-140px)]'
-              : 'bottom-14 sm:bottom-16 max-h-[calc(100%-88px)]'
-          }`}
-        >
-          <AnimatePresence initial={false}>
-            {dictToasts.map((item) => (
+      <div
+        className={`pointer-events-none fixed right-2.5 sm:right-3.5 z-30 flex flex-col-reverse items-end gap-2 ${
+          joystickVisible && hardcoreMode
+            ? hardcoreSplitActive
+              ? 'bottom-[168px] max-h-[calc(100%-184px)]'
+              : 'bottom-[124px] max-h-[calc(100%-140px)]'
+            : 'bottom-14 sm:bottom-16 max-h-[calc(100%-88px)]'
+        }`}
+      >
+        <AnimatePresence>
+          {!expandedDict &&
+            dictToasts.map((item) => (
               <SwipeableDictToast
                 key={item.id}
                 item={item}
@@ -8491,9 +8621,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 onDismiss={dismissDictToast}
               />
             ))}
-          </AnimatePresence>
-        </div>
-      )}
+        </AnimatePresence>
+      </div>
 
       <AnimatePresence>
         {expandedDict && (
@@ -8554,6 +8683,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   {expandedDict.entry.note && (
                     <div className="pt-2.5 text-[13.5px] sm:text-[14.5px] leading-relaxed text-[#594030]">
                       {expandedDict.entry.note}
+                    </div>
+                  )}
+                  {expandedDict.entry.extraNote && (
+                    <div className="pt-2 text-[13px] sm:text-[14px] leading-relaxed text-[#594030]/90 italic">
+                      {expandedDict.entry.extraNote}
                     </div>
                   )}
                 </div>
@@ -8801,6 +8935,45 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 </SketchScrollArea>
               </SketchFrame>
             </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {hardcoreMode && isActive && currentRoomState === 1 && !hcRoom1WarnDismissed && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.2 }}
+            role="status"
+            aria-live="polite"
+            style={{
+              backgroundColor: '#000000',
+              color: '#ffffff',
+              borderColor: 'rgba(255, 255, 255, 0.72)',
+              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.85)',
+            }}
+            className="fixed top-[72px] left-1/2 -translate-x-1/2 z-30 pointer-events-auto border-[1.5px] rounded-sm px-3.5 py-1.5 flex items-center gap-2.5 max-w-[90vw]"
+          >
+            <span
+              style={{ color: '#ffffff' }}
+              className="text-[13px] sm:text-[14px] font-normal tracking-wide whitespace-nowrap"
+            >
+              chế độ chưa hoàn thành.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playModalToggle(false);
+                setHcRoom1WarnDismissed(true);
+              }}
+              aria-label="đóng cảnh báo"
+              style={{ color: '#ffffff' }}
+              className="w-5 h-5 inline-flex items-center justify-center rounded-sm opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" style={{ color: '#ffffff', stroke: '#ffffff' }} />
+            </button>
           </motion.div>
         )}
       </AnimatePresence>

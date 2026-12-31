@@ -6,7 +6,9 @@ export interface GameSettings {
   frameByFrame: boolean;
   motionBlur: boolean;
   slowerSpeed: boolean;
-  volume: number; // 0..100
+  volume: number; // 0..100 (master)
+  bgmVolume: number; // 0..100 (background music)
+  sfxVolume: number; // 0..100 (sound effects)
   mobileMode: MobileMode;
   paperTheme: PaperTheme;
   fontStyle: FontStyle;
@@ -23,6 +25,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   motionBlur: true,
   slowerSpeed: false,
   volume: 100,
+  bgmVolume: 75,
+  sfxVolume: 100,
   mobileMode: 'auto',
   paperTheme: 'newsprint',
   fontStyle: 'handwriting',
@@ -56,6 +60,16 @@ export function loadSettings(): GameSettings {
       typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
         ? Math.max(0, Math.min(100, Math.round(parsed.volume)))
         : 100;
+    const rawBgmVolume =
+      typeof parsed.bgmVolume === 'number' && Number.isFinite(parsed.bgmVolume)
+        ? Math.max(0, Math.min(100, Math.round(parsed.bgmVolume)))
+        : DEFAULT_SETTINGS.bgmVolume;
+    const rawSfxVolume =
+      typeof parsed.sfxVolume === 'number' && Number.isFinite(parsed.sfxVolume)
+        ? Math.max(0, Math.min(100, Math.round(parsed.sfxVolume)))
+        : DEFAULT_SETTINGS.sfxVolume;
+    const bgmVolume = Math.min(volume, rawBgmVolume);
+    const sfxVolume = Math.min(volume, rawSfxVolume);
     return {
       frameByFrame:
         typeof parsed.frameByFrame === 'boolean' ? parsed.frameByFrame : DEFAULT_SETTINGS.frameByFrame,
@@ -64,6 +78,8 @@ export function loadSettings(): GameSettings {
       slowerSpeed:
         typeof parsed.slowerSpeed === 'boolean' ? parsed.slowerSpeed : DEFAULT_SETTINGS.slowerSpeed,
       volume,
+      bgmVolume,
+      sfxVolume,
       mobileMode,
       paperTheme,
       fontStyle,

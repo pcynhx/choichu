@@ -288,6 +288,7 @@ export interface WordDictionaryEntry {
   title: string;
   meanings: string[];
   note?: string;
+  extraNote?: string;
 }
 
 export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
@@ -346,6 +347,8 @@ export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
     title: 'qua',
     meanings: ['(đgt) đi từ bên này sang bên kia.'],
     note: 'chú thích: nghĩa là "qua màn". cũng là một ứng cử viên sáng giá cho mở đầu.',
+    extraNote:
+      'từ này hóa ra cũng có thể dùng làm đại từ, nhưng mà nó là từ cổ và không phổ biến nên không được dùng với nghĩa đó nhé nhé.',
   },
   quá: {
     word: 'quá',

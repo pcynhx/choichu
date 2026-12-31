@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArrowLeft, SkipForward } from 'lucide-react';
+import { ArrowLeft, Settings, SkipForward } from 'lucide-react';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { useMotionBlurEnabled } from '../utils/motionBlur';
 import { soundFX } from '../utils/sound';
@@ -149,6 +149,7 @@ interface IntroSlideViewProps {
   fadeDuration: number;
   isHolding: boolean;
   slowerSpeed?: boolean;
+  paused?: boolean;
   prefersReducedMotion?: boolean;
   onActiveHeightMeasure?: (height: number) => void;
   onMountTheme: (theme: SlideTheme) => void;
@@ -162,6 +163,7 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
   fadeDuration,
   isHolding,
   slowerSpeed = false,
+  paused = false,
   prefersReducedMotion = false,
   onActiveHeightMeasure,
   onMountTheme,
@@ -271,6 +273,8 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
 
   const slowerSpeedRef = useRef(slowerSpeed);
   slowerSpeedRef.current = slowerSpeed;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   // Vsync-synced character reveal following parabolic speed curve y = ax^2 + c
   useEffect(() => {
@@ -292,8 +296,10 @@ const IntroSlideView: React.FC<IntroSlideViewProps> = ({
     const tick = (now: number) => {
       const dt = Math.max(0, Math.min(64, now - lastTime));
       lastTime = now;
-      const speedMult = (holdingRef.current ? 2 : 1) * (slowerSpeedRef.current ? 0.62 : 1);
-      elapsedMs += dt * speedMult;
+      if (!pausedRef.current) {
+        const speedMult = (holdingRef.current ? 2 : 1) * (slowerSpeedRef.current ? 0.62 : 1);
+        elapsedMs += dt * speedMult;
+      }
 
       while (shown < totalSteps && elapsedMs >= revealTimes[shown]) {
         shown += 1;
@@ -437,12 +443,16 @@ const PreviousSlideText: React.FC<PreviousSlideTextProps> = ({ text, activeTheme
 interface IntroSequenceProps {
   onComplete: () => void;
   onBackToMenu: () => void;
+  onOpenSettings: () => void;
+  paused?: boolean;
   slowerSpeed?: boolean;
 }
 
 export const IntroSequence: React.FC<IntroSequenceProps> = ({
   onComplete,
   onBackToMenu,
+  onOpenSettings,
+  paused = false,
   slowerSpeed = false,
 }) => {
   const [index, setIndex] = useState(0);
@@ -537,6 +547,11 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
   }, []);
 
   useEffect(() => {
+    if (paused) setIsHolding(false);
+  }, [paused]);
+
+  useEffect(() => {
+    if (paused) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') {
         e.preventDefault();
@@ -561,7 +576,7 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [isSentenceRevealed, goNextSlide, finishIntro]);
+  }, [paused, isSentenceRevealed, goNextSlide, finishIntro]);
 
   const slide = INTRO_SLIDES[index];
   const prevTheme: SlideTheme = index > 0 ? INTRO_SLIDES[index - 1].theme : 'dark';
@@ -654,6 +669,7 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
         fadeDuration={fadeDuration}
         isHolding={isHolding}
         slowerSpeed={slowerSpeed}
+        paused={paused}
         prefersReducedMotion={prefersReducedMotion}
         onActiveHeightMeasure={handleActiveHeightMeasure}
         onMountTheme={setActiveTheme}
@@ -685,6 +701,31 @@ export const IntroSequence: React.FC<IntroSequenceProps> = ({
         }`}
       >
         <ArrowLeft className="w-5 h-5" />
+      </button>
+
+      <button
+        type="button"
+        aria-label="cài đặt"
+        title="cài đặt"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenSettings();
+        }}
+        style={
+          boilOn
+            ? {
+                transform: `rotate(${boilFrame === 1 ? 6 : boilFrame === 2 ? -6 : -1}deg) translateY(${boilFrame === 1 ? -0.5 : boilFrame === 2 ? 0.5 : 0}px)`,
+              }
+            : undefined
+        }
+        className={`fixed top-4 right-4 z-20 w-11 h-11 flex items-center justify-center transition-colors duration-700 cursor-pointer ${
+          activeTheme === 'light'
+            ? 'text-[#261810]/60 hover:text-[#261810]'
+            : 'text-[#fffef8]/60 hover:text-[#fffef8]'
+        }`}
+      >
+        <Settings className="w-5 h-5" />
       </button>
 
       <button

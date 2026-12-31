@@ -19,6 +19,7 @@ interface DictionaryEntryData {
   title: string;
   meanings: string[];
   note?: string;
+  extraNote?: string;
   hasCustomEntry: boolean;
 }
 
@@ -38,6 +39,9 @@ interface PageData {
 
 const TOC_NOTE_TEXT =
   'từ điển này chỉ chứa các từ mà bạn đã hoàn thành và nghĩa được chọn làm hiệu ứng của từ đó...';
+
+const TOC_NOTE_EXTRA_TEXT =
+  'lưu ý: trong trò chơi, mỗi từ sẽ chỉ được chọn một nghĩa, thường là nghĩa phổ biến, không chứa tất cả các nghĩa.';
 
 const TOC_NOTE_TEXT_HARDCORE =
   'để thoát, bạn cần phải hoàn thành thành tựu [VUA TIẾNG VIỆT] (hoàn thành tất cả các từ) trong chế độ hard này!';
@@ -92,6 +96,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
             ? entry.meanings.map((m) => m.replace(/^\*\s*/, ''))
             : [],
           note: entry.note,
+          extraNote: entry.extraNote,
           hasCustomEntry: true,
         };
       }
@@ -186,6 +191,17 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
         });
       }
 
+      if (entry.extraNote) {
+        const len = entry.extraNote.length;
+        const estCost = len > 90 ? 38 : len > 45 ? 24 : 14;
+        streamItems.push({
+          type: 'note',
+          text: entry.extraNote,
+          word: entry.word,
+          cost: estCost,
+        });
+      }
+
       streamItems.push({
         type: 'divider',
         text: '',
@@ -269,7 +285,7 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       if (clamped === spreadIndex || turningState) return;
 
       const dir = clamped > spreadIndex ? 1 : -1;
-      soundFX.playModalToggle(clamped > spreadIndex);
+      soundFX.playBookFlip(clamped > spreadIndex);
 
       // If opening or closing front/back cover, transition directly
       if (
@@ -383,10 +399,13 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                 className="pointer-events-none absolute -top-[5px] right-[16%] w-[30px] h-[10px] bg-[#e8e0cf]/90 border border-[#261810]/25 rotate-[6deg] z-10"
               />
               <div
-                className="dict-note-paper-keep -rotate-[1deg] bg-[#f8f3e4] border border-[#261810]/55 shadow-[2px_3px_0_rgba(38,24,16,0.12)] px-3 py-2.5 text-[11px] sm:text-[12px] leading-snug text-[#111111]"
+                className="dict-note-paper-keep -rotate-[1deg] bg-[#f8f3e4] border border-[#261810]/55 shadow-[2px_3px_0_rgba(38,24,16,0.12)] px-3 py-2.5 text-[10.5px] sm:text-[11.5px] leading-snug text-[#111111] space-y-1.5"
                 style={{ color: '#111111' }}
               >
-                {hardcoreMode ? TOC_NOTE_TEXT_HARDCORE : TOC_NOTE_TEXT}
+                <div>{hardcoreMode ? TOC_NOTE_TEXT_HARDCORE : TOC_NOTE_TEXT}</div>
+                <div className="pt-1 border-t border-dashed border-[#261810]/20">
+                  {TOC_NOTE_EXTRA_TEXT}
+                </div>
               </div>
             </div>
           </div>
@@ -415,8 +434,11 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
               <div className="text-[11.5px] text-[#594030] italic py-2">(chưa có từ nào)</div>
             ) : (
               <ul className="space-y-0.5">
-                {entries.map((p) => {
+                {entries.map((p, idx) => {
                   const targetPage = wordStartPages.get(p.word) ?? 2;
+                  const prevTargetPage =
+                    idx > 0 ? (wordStartPages.get(entries[idx - 1].word) ?? 2) : null;
+                  const showPageNum = prevTargetPage !== targetPage;
                   const idxNum = wordIndexMap.get(p.word);
                   return (
                     <li key={p.word} className="w-full">
@@ -434,9 +456,11 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                           <span className="truncate">{p.word}</span>
                         </span>
                         <span className="flex-1 min-w-[8px]" />
-                        <span className="font-num text-[10.5px] text-[#594030] shrink-0">
-                          tr. {targetPage}
-                        </span>
+                        {showPageNum && (
+                          <span className="font-num text-[10.5px] text-[#594030] shrink-0">
+                            {targetPage}
+                          </span>
+                        )}
                       </button>
                     </li>
                   );

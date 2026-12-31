@@ -3,6 +3,7 @@ import { useReducedMotion } from 'motion/react';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { useMotionBlurEnabled } from '../utils/motionBlur';
 import { isMobilePerformanceMode } from '../utils/theme';
+import { soundFX } from '../utils/sound';
 import { clientToElementLocal } from '../utils/viewport';
 import { resolvePointerClientCoords } from '../utils/virtualCursor';
 
@@ -43,6 +44,9 @@ function buildWobblySegment(
   return d;
 }
 
+const sketchRectPathsCache = new Map<string, string[]>();
+const SKETCH_RECT_CACHE_MAX = 256;
+
 function buildSketchRectPaths(
   w: number,
   h: number,
@@ -50,10 +54,16 @@ function buildSketchRectPaths(
   seed: number,
   wobble: number
 ): string[] {
+  const rw = Math.round(w);
+  const rh = Math.round(h);
+  const key = `${rw}|${rh}|${pad}|${seed}|${wobble.toFixed(2)}`;
+  const cached = sketchRectPathsCache.get(key);
+  if (cached) return cached;
+
   const left = pad;
   const top = pad;
-  const right = Math.max(left + 4, w - pad);
-  const bottom = Math.max(top + 4, h - pad);
+  const right = Math.max(left + 4, rw - pad);
+  const bottom = Math.max(top + 4, rh - pad);
 
   const passes: string[] = [];
   for (let p = 0; p < 2; p++) {
@@ -76,6 +86,10 @@ function buildSketchRectPaths(
       buildWobblySegment(cx4, cy4, cx1, cy1, s + 91, wAmt)
     );
   }
+  if (sketchRectPathsCache.size >= SKETCH_RECT_CACHE_MAX) {
+    sketchRectPathsCache.clear();
+  }
+  sketchRectPathsCache.set(key, passes);
   return passes;
 }
 
@@ -325,7 +339,10 @@ export const SketchButton: React.FC<SketchButtonProps> = ({
       title={title}
       onClick={disabled ? undefined : onClick}
       onPointerEnter={(e) => {
-        if (e.pointerType === 'mouse') setHovered(true);
+        if (e.pointerType === 'mouse') {
+          setHovered(true);
+          if (!disabled) soundFX.playHoverButton();
+        }
       }}
       onPointerLeave={() => setHovered(false)}
       className={`relative inline-flex items-center justify-center select-none transition-transform ${
@@ -387,6 +404,9 @@ export const SketchButton: React.FC<SketchButtonProps> = ({
 
 interface SketchScrollAreaProps {
   maxHeight: number;
+  fixedHeight?: number;
+  reserveScrollbarSpace?: boolean;
+  scrollResetKey?: string | number;
   seed?: number;
   className?: string;
   children: React.ReactNode;
@@ -394,6 +414,9 @@ interface SketchScrollAreaProps {
 
 export const SketchScrollArea: React.FC<SketchScrollAreaProps> = ({
   maxHeight,
+  fixedHeight,
+  reserveScrollbarSpace = false,
+  scrollResetKey,
   seed = 313,
   className = '',
   children,
@@ -529,16 +552,35 @@ export const SketchScrollArea: React.FC<SketchScrollAreaProps> = ({
 
   useLayoutEffect(() => {
     const scrollEl = scrollRef.current;
+    if (!scrollEl || scrollResetKey === undefined) return;
+    scrollEl.scrollTop = 0;
+    scrollBlurStateRef.current.lastTop = 0;
+    scrollBlurStateRef.current.velY = 0;
+    scrollBlurStateRef.current.blur = 0;
+    setMetrics((prev) =>
+      prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }
+    );
+  }, [scrollResetKey]);
+
+  useLayoutEffect(() => {
+    const scrollEl = scrollRef.current;
     const contentEl = contentRef.current;
     if (!scrollEl) return;
     scrollBlurStateRef.current.lastTop = scrollEl.scrollTop;
     scrollBlurStateRef.current.lastTime = performance.now();
     const updateSize = () => {
-      setMetrics({
+      const next = {
         scrollHeight: scrollEl.scrollHeight,
         clientHeight: scrollEl.clientHeight,
         scrollTop: scrollEl.scrollTop,
-      });
+      };
+      setMetrics((prev) =>
+        prev.scrollHeight === next.scrollHeight &&
+        prev.clientHeight === next.clientHeight &&
+        Math.abs(prev.scrollTop - next.scrollTop) < 0.5
+          ? prev
+          : next
+      );
     };
     updateSize();
     if (typeof ResizeObserver !== 'undefined') {
@@ -549,7 +591,7 @@ export const SketchScrollArea: React.FC<SketchScrollAreaProps> = ({
     }
     window.addEventListener('resize', updateSize);
     return () => window.removeEventListener('resize', updateSize);
-  }, [maxHeight, children]);
+  }, [maxHeight, fixedHeight, children]);
 
   const boilFrame = useLineBoilFrame();
   const boilOn = isLineBoilEnabled();
@@ -655,10 +697,13 @@ export const SketchScrollArea: React.FC<SketchScrollAreaProps> = ({
       <div
         ref={scrollRef}
         onScroll={syncMetrics}
-        style={{ maxHeight }}
-        className={`flex-1 min-w-0 overflow-y-auto sketch-scroll-hide ${className}`}
+        style={fixedHeight !== undefined ? { height: fixedHeight, maxHeight } : { maxHeight }}
+        className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden sketch-scroll-hide ${className}`}
       >
-        <div ref={contentRef} className={canScroll ? 'pr-7' : undefined}>
+        <div
+          ref={contentRef}
+          className={canScroll || reserveScrollbarSpace ? 'pr-7' : undefined}
+        >
           {children}
         </div>
       </div>

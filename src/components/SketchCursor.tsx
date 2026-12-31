@@ -104,6 +104,26 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       }
     };
 
+    let lastVcx = -100;
+    let lastVcy = -100;
+    let lastVisible = false;
+
+    const pushVirtualCursor = (vis: boolean, x: number, y: number) => {
+      if (vis === lastVisible && Math.abs(x - lastVcx) < 0.05 && Math.abs(y - lastVcy) < 0.05) {
+        return;
+      }
+      lastVisible = vis;
+      lastVcx = x;
+      lastVcy = y;
+      setVirtualCursorState(vis, x, y);
+    };
+
+    const ensureLoop = () => {
+      if (rafId !== 0) return;
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(tick);
+    };
+
     const handleMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
       targetX = e.clientX;
@@ -115,14 +135,19 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
         smoothVy = 0;
         smoothBlur = 0;
         visible = true;
-        setVirtualCursorState(true, currentX, currentY);
+        pushVirtualCursor(true, currentX, currentY);
         applyVisibility();
       } else if (!cursorLagRef.current) {
-        setVirtualCursorState(true, targetX, targetY);
+        pushVirtualCursor(true, targetX, targetY);
       }
-      const probeX = cursorLagRef.current ? currentX : targetX;
-      const probeY = cursorLagRef.current ? currentY : targetY;
-      detectContext(document.elementFromPoint(probeX, probeY) ?? e.target);
+      const now = performance.now();
+      if (now - lastThemeCheck >= 80) {
+        lastThemeCheck = now;
+        const probeX = cursorLagRef.current ? currentX : targetX;
+        const probeY = cursorLagRef.current ? currentY : targetY;
+        detectContext(document.elementFromPoint(probeX, probeY) ?? e.target);
+      }
+      ensureLoop();
     };
 
     const handleDown = (e: PointerEvent) => {
@@ -131,15 +156,17 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       if (!cursorLagRef.current) {
         targetX = e.clientX;
         targetY = e.clientY;
-        setVirtualCursorState(true, targetX, targetY);
+        pushVirtualCursor(true, targetX, targetY);
       }
       const probeX = cursorLagRef.current ? currentX : targetX;
       const probeY = cursorLagRef.current ? currentY : targetY;
       detectContext(visible ? (document.elementFromPoint(probeX, probeY) ?? e.target) : e.target);
+      ensureLoop();
     };
 
     const handleUp = () => {
       pressed = false;
+      ensureLoop();
     };
 
     const handleLeave = () => {
@@ -148,8 +175,9 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       smoothVx = 0;
       smoothVy = 0;
       smoothBlur = 0;
-      setVirtualCursorState(false, currentX, currentY);
+      pushVirtualCursor(false, currentX, currentY);
       applyVisibility();
+      ensureLoop();
     };
 
     const handleOver = (e: PointerEvent) => {
@@ -157,9 +185,11 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       const probeX = cursorLagRef.current ? currentX : targetX;
       const probeY = cursorLagRef.current ? currentY : targetY;
       detectContext(visible ? (document.elementFromPoint(probeX, probeY) ?? e.target) : e.target);
+      ensureLoop();
     };
 
     const tick = (now: number) => {
+      rafId = 0;
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
@@ -170,24 +200,24 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       currentX += (targetX - currentX) * lerpFactor;
       currentY += (targetY - currentY) * lerpFactor;
 
-      setVirtualCursorState(visible, currentX, currentY);
+      if (Math.abs(targetX - currentX) < 0.08) currentX = targetX;
+      if (Math.abs(targetY - currentY) < 0.08) currentY = targetY;
 
-      if (visible && now - lastThemeCheck >= 120) {
-        lastThemeCheck = now;
-        const under = document.elementFromPoint(currentX, currentY);
-        if (under) detectContext(under);
-      }
+      pushVirtualCursor(visible, currentX, currentY);
 
       const instVx = visible ? (currentX - prevX) / dt : 0;
       const instVy = visible ? (currentY - prevY) / dt : 0;
       const velLerp = 1 - Math.exp(-28 * dt);
       smoothVx += (instVx - smoothVx) * velLerp;
       smoothVy += (instVy - smoothVy) * velLerp;
+      if (Math.abs(smoothVx) < 0.25) smoothVx = 0;
+      if (Math.abs(smoothVy) < 0.25) smoothVy = 0;
 
       const targetTilt = prefersReducedMotion
         ? 0
         : Math.max(-10, Math.min(10, smoothVx * 0.012));
       smoothTilt += (targetTilt - smoothTilt) * (1 - Math.exp(-16 * dt));
+      if (Math.abs(targetTilt - smoothTilt) < 0.04) smoothTilt = targetTilt;
 
       const speed = Math.hypot(smoothVx, smoothVy);
       const rawBlur =
@@ -196,6 +226,7 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
           : Math.min(6.4, Math.max(0, (speed - 170) / 245));
       const blurLerp = 1 - Math.exp(-(rawBlur > smoothBlur ? 24 : 18) * dt);
       smoothBlur += (rawBlur - smoothBlur) * blurLerp;
+      if (rawBlur === 0 && smoothBlur < 0.04) smoothBlur = 0;
 
       const el = cursorRef.current;
       const cxStr = currentX.toFixed(1);
@@ -247,15 +278,25 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
         }
       }
 
-      rafId = requestAnimationFrame(tick);
+      const needsMoreFrames =
+        currentX !== targetX ||
+        currentY !== targetY ||
+        Math.abs(smoothVx) > 0 ||
+        Math.abs(smoothVy) > 0 ||
+        Math.abs(targetTilt - smoothTilt) > 0 ||
+        smoothBlur > 0 ||
+        filterActive;
+
+      if (needsMoreFrames) {
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
-    rafId = requestAnimationFrame(tick);
-    window.addEventListener('pointermove', handleMove, { passive: true });
-    window.addEventListener('pointerover', handleOver, { passive: true });
-    window.addEventListener('pointerdown', handleDown, { passive: true });
-    window.addEventListener('pointerup', handleUp, { passive: true });
-    window.addEventListener('pointercancel', handleLeave, { passive: true });
+    window.addEventListener('pointermove', handleMove, { capture: true, passive: true });
+    window.addEventListener('pointerover', handleOver, { capture: true, passive: true });
+    window.addEventListener('pointerdown', handleDown, { capture: true, passive: true });
+    window.addEventListener('pointerup', handleUp, { capture: true, passive: true });
+    window.addEventListener('pointercancel', handleLeave, { capture: true, passive: true });
     document.addEventListener('mouseleave', handleLeave);
     window.addEventListener('blur', handleLeave);
 
@@ -263,11 +304,11 @@ export const SketchCursor: React.FC<SketchCursorProps> = ({ cursorLag = true }) 
       cancelAnimationFrame(rafId);
       setVirtualCursorState(false, currentX, currentY);
       document.documentElement.classList.remove('sketch-cursor-active');
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerover', handleOver);
-      window.removeEventListener('pointerdown', handleDown);
-      window.removeEventListener('pointerup', handleUp);
-      window.removeEventListener('pointercancel', handleLeave);
+      window.removeEventListener('pointermove', handleMove, { capture: true });
+      window.removeEventListener('pointerover', handleOver, { capture: true });
+      window.removeEventListener('pointerdown', handleDown, { capture: true });
+      window.removeEventListener('pointerup', handleUp, { capture: true });
+      window.removeEventListener('pointercancel', handleLeave, { capture: true });
       document.removeEventListener('mouseleave', handleLeave);
       window.removeEventListener('blur', handleLeave);
     };

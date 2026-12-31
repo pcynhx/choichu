@@ -146,9 +146,7 @@ export function mapFontForStyle(value: string): string {
         } else if (currentFontStyle === 'modern') {
           result = `${stylePart}${isBold ? 700 : 400} ${sizePart} "Grandstander", system-ui, sans-serif`;
         } else {
-          result = isBold
-            ? `${stylePart}400 ${sizePart} "Yeseva One", "Protest Revolution", Georgia, serif`
-            : `${stylePart}400 ${sizePart} "Protest Revolution", Georgia, serif`;
+          result = `${stylePart}${isBold ? 700 : 400} ${sizePart} "Playfair Display", Georgia, serif`;
         }
       }
     }
