@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { WORD_DICTIONARY } from '../types/game';
 import { isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
 import { soundFX } from '../utils/sound';
@@ -43,6 +43,9 @@ const TOC_NOTE_TEXT =
 const TOC_NOTE_EXTRA_TEXT =
   'lưu ý: trong trò chơi, mỗi từ sẽ chỉ được chọn một nghĩa, thường là nghĩa phổ biến, không chứa tất cả các nghĩa.';
 
+const TOC_NOTE_RARE_TEXT =
+  'không phải từ nào cũng được đưa vào, có những từ nghĩa cổ hoặc hiếm, sẽ không được đưa vào game.';
+
 const TOC_NOTE_TEXT_HARDCORE =
   'để thoát, bạn cần phải hoàn thành thành tựu [VUA TIẾNG VIỆT] (hoàn thành tất cả các từ) trong chế độ hard này!';
 
@@ -64,9 +67,33 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
   } | null>(null);
 
   const swipeStartXRef = useRef<number | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() =>
     getStageSize()
   );
+
+  const applyZoom = useCallback((nextRaw: number) => {
+    const next = Math.max(0.7, Math.min(2.5, Math.round(nextRaw * 100) / 100));
+    setZoom(next);
+    if (next <= 1.01) {
+      setPan({ x: 0, y: 0 });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
+  }, [open]);
 
   useEffect(() => {
     const syncSize = () => setStageSize(getStageSize());
@@ -336,9 +363,17 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
   }, [open, spreadIndex, totalSpreads, goToSpread, onClose]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (zoom > 1.01) {
+      swipeStartXRef.current = null;
+      return;
+    }
     swipeStartXRef.current = e.touches[0]?.clientX ?? null;
   };
   const handleTouchEnd = (e: React.TouchEvent) => {
+    if (zoom > 1.01) {
+      swipeStartXRef.current = null;
+      return;
+    }
     const startX = swipeStartXRef.current;
     swipeStartXRef.current = null;
     if (startX === null) return;
@@ -349,6 +384,49 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
       goToSpread(spreadIndex + 1);
     } else if (dx > 48 && spreadIndex > 0) {
       goToSpread(spreadIndex - 1);
+    }
+  };
+
+  const handleWheelZoom = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    applyZoom(zoom + (e.deltaY < 0 ? 0.15 : -0.15));
+  };
+
+  const handlePanPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1.01) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    panDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
+  };
+
+  const handlePanPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const maxOffset = 260 * zoom;
+    const nx = Math.max(-maxOffset, Math.min(maxOffset, drag.origX + (e.clientX - drag.startX)));
+    const ny = Math.max(-maxOffset, Math.min(maxOffset, drag.origY + (e.clientY - drag.startY)));
+    setPan({ x: nx, y: ny });
+  };
+
+  const handlePanPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    panDragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
     }
   };
 
@@ -405,6 +483,9 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
                 <div>{hardcoreMode ? TOC_NOTE_TEXT_HARDCORE : TOC_NOTE_TEXT}</div>
                 <div className="pt-1 border-t border-dashed border-[#261810]/20">
                   {TOC_NOTE_EXTRA_TEXT}
+                </div>
+                <div className="pt-1 border-t border-dashed border-[#261810]/20">
+                  {TOC_NOTE_RARE_TEXT}
                 </div>
               </div>
             </div>
@@ -549,14 +630,18 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
 
   return (
     <div
-      className="absolute inset-0 bg-[#fffef8] flex flex-col items-center justify-center px-3 py-4 sm:px-8 sm:py-6 overflow-hidden select-none"
+      className={`absolute inset-0 bg-[#fffef8] flex flex-col items-center justify-center px-3 py-4 sm:px-8 sm:py-6 overflow-hidden select-none ${
+        zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : ''
+      }`}
+      style={{ touchAction: zoom > 1.01 ? 'none' : undefined }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
+      onWheel={handleWheelZoom}
+      onPointerDown={handlePanPointerDown}
+      onPointerMove={handlePanPointerMove}
+      onPointerUp={handlePanPointerEnd}
+      onPointerCancel={handlePanPointerEnd}
     >
-
-
-
-
       <div className="absolute top-4 left-4 z-30">
         <SketchButton
           variant="secondary"
@@ -572,6 +657,50 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
           <ArrowLeft className="w-4.5 h-4.5" />
           <span className="translate-y-[1px]">quay lại</span>
         </SketchButton>
+      </div>
+
+      <div className="absolute top-4 right-4 z-30 flex items-center gap-1.5">
+        <SketchButton
+          variant="secondary"
+          seed={921}
+          shadowOffset={2}
+          disabled={zoom <= 0.7}
+          onClick={() => applyZoom(zoom - 0.2)}
+          ariaLabel="thu nhỏ từ điển"
+          className={`h-9 w-9 flex items-center justify-center ${
+            zoom <= 0.7 ? 'opacity-40 pointer-events-none' : ''
+          }`}
+        >
+          <ZoomOut className="w-4 h-4" />
+        </SketchButton>
+        <div className="h-9 min-w-[50px] px-2 flex items-center justify-center rounded border-2 border-[#261810] bg-[#fffef8] text-[12px] font-num font-bold text-[#261810] tabular-nums shadow-[2px_2px_0_rgba(38,24,16,0.18)]">
+          {Math.round(zoom * 100)}%
+        </div>
+        <SketchButton
+          variant="secondary"
+          seed={922}
+          shadowOffset={2}
+          disabled={zoom >= 2.5}
+          onClick={() => applyZoom(zoom + 0.2)}
+          ariaLabel="phóng to từ điển"
+          className={`h-9 w-9 flex items-center justify-center ${
+            zoom >= 2.5 ? 'opacity-40 pointer-events-none' : ''
+          }`}
+        >
+          <ZoomIn className="w-4 h-4" />
+        </SketchButton>
+        {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+          <SketchButton
+            variant="secondary"
+            seed={923}
+            shadowOffset={2}
+            onClick={() => applyZoom(1)}
+            ariaLabel="đặt lại thu phóng"
+            className="h-9 w-9 flex items-center justify-center"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </SketchButton>
+        )}
       </div>
 
       {/* Book Container with Generous Padding */}
@@ -595,6 +724,8 @@ export const DictionaryBookScreen: React.FC<DictionaryBookScreenProps> = ({
           style={{
             width: Math.round(baseBookW * bookScale),
             height: Math.round(baseBookH * bookScale),
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: 'center center',
           }}
           className="relative shrink-0"
         >

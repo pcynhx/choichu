@@ -15,6 +15,8 @@ interface SettingsModalProps {
   onClose: () => void;
   onTriggerHardcore?: (origin: { x: number; y: number }) => void;
   hardcoreTransitioning?: boolean;
+  showForbiddenSetting?: boolean;
+  onExitComplete?: () => void;
 }
 
 const ToggleButton: React.FC<{
@@ -408,6 +410,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onTriggerHardcore,
   hardcoreTransitioning = false,
+  showForbiddenSetting = false,
+  onExitComplete,
 }) => {
   const boilFrame = useLineBoilFrame();
   const boilOn = isLineBoilEnabled();
@@ -495,7 +499,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!open || settings.hardcoreMode) return;
+    if (!open || settings.hardcoreMode || !showForbiddenSetting) return;
     syncForbiddenStain();
     const raf = requestAnimationFrame(syncForbiddenStain);
     const t1 = window.setTimeout(syncForbiddenStain, 90);
@@ -518,7 +522,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       window.removeEventListener('resize', syncForbiddenStain);
       window.removeEventListener('orientationchange', syncForbiddenStain);
     };
-  }, [open, settings.hardcoreMode, boilFrame, syncForbiddenStain]);
+  }, [open, settings.hardcoreMode, showForbiddenSetting, syncForbiddenStain]);
 
   const update = <K extends keyof GameSettings>(key: K, value: GameSettings[K]) => {
     onChange({ ...settings, [key]: value });
@@ -528,7 +532,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const headingTilt = boilOn ? HEADING_TILTS[boilFrame] : 0;
 
   return (
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={onExitComplete}>
       {open && (
         <motion.div
           initial={{ opacity: 0 }}
@@ -536,7 +540,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-[80] bg-[#fffef8]/82 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
+          className="fixed inset-0 z-[80] bg-[#fffef8]/92 flex items-center justify-center p-4 sm:p-6"
         >
           <motion.div
             initial={{ scale: 0.92, y: 12, opacity: 0 }}
@@ -556,7 +560,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 wobble={1.3}
                 className="w-full p-3.5 sm:p-5 overflow-hidden"
               >
-                {!settings.hardcoreMode && (
+                {!settings.hardcoreMode && showForbiddenSetting && (
                   <div
                     ref={stainContainerRef}
                     aria-hidden="true"
@@ -802,45 +806,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </section>
 
-                    <BoilingDivider dashed boilFrame={boilFrame} />
+                    {(settings.hardcoreMode || showForbiddenSetting) && (
+                      <>
+                        <BoilingDivider dashed boilFrame={boilFrame} />
 
-                    {/* Forbidden setting row (or eerie empty void once triggered) */}
-                    <section className="pb-1">
-                      {settings.hardcoreMode ? (
-                        <div
-                          aria-hidden="true"
-                          className="h-[46px] w-full rounded-sm bg-black/55 border border-dashed border-[#e8303e]/18 shadow-[inset_0_2px_12px_rgba(0,0,0,0.85)]"
-                        />
-                      ) : (
-                        <div
-                          ref={forbiddenRowRef}
-                          className="relative flex items-center justify-between gap-2.5 min-h-[48px] pl-2.5 sm:pl-1.5"
-                        >
-                          <span
-                            className="font-protest-revolution text-[17.5px] sm:text-[21px] leading-none text-[#fff5f5] tracking-wide translate-y-[1px]"
-                            style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}
-                          >
-                            đừng tắt cài đặt này
-                          </span>
-                          <div ref={forbiddenWrapRef} className="shrink-0">
-                            <ToggleButton
-                              checked={!hardcoreTransitioning}
-                              onToggle={() => {
-                                if (hardcoreTransitioning) return;
-                                const rect = forbiddenWrapRef.current?.getBoundingClientRect();
-                                const origin = rect
-                                  ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-                                  : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
-                                onTriggerHardcore?.(origin);
-                              }}
-                              seed={799}
-                              label="đừng tắt cài đặt này"
-                              danger
+                        {/* Forbidden setting row (or eerie empty void once triggered) */}
+                        <section className="pb-1">
+                          {settings.hardcoreMode ? (
+                            <div
+                              aria-hidden="true"
+                              className="h-[46px] w-full rounded-sm bg-black/55 border border-dashed border-[#e8303e]/18 shadow-[inset_0_2px_12px_rgba(0,0,0,0.85)]"
                             />
-                          </div>
-                        </div>
-                      )}
-                    </section>
+                          ) : (
+                            <div
+                              ref={forbiddenRowRef}
+                              className="relative flex items-center justify-between gap-2.5 min-h-[48px] pl-2.5 sm:pl-1.5"
+                            >
+                              <span
+                                className="font-protest-revolution text-[17.5px] sm:text-[21px] leading-none text-[#fff5f5] tracking-wide translate-y-[1px]"
+                                style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}
+                              >
+                                đừng tắt cài đặt này
+                              </span>
+                              <div ref={forbiddenWrapRef} className="shrink-0">
+                                <ToggleButton
+                                  checked={!hardcoreTransitioning}
+                                  onToggle={() => {
+                                    if (hardcoreTransitioning) return;
+                                    const rect = forbiddenWrapRef.current?.getBoundingClientRect();
+                                    const origin = rect
+                                      ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+                                      : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+                                    onTriggerHardcore?.(origin);
+                                  }}
+                                  seed={799}
+                                  label="đừng tắt cài đặt này"
+                                  danger
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </section>
+                      </>
+                    )}
                   </div>
                 </div>
               </SketchScrollArea>

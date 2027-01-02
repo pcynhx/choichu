@@ -59,6 +59,48 @@ export interface WordGroup {
   isCat: boolean;
   isQuo: boolean;
   isTuaSac: boolean;
+  // Level 4 words ("mơ" intentionally reserved)
+  isIm: boolean;
+  isIt: boolean;
+  isMi: boolean;
+  isMiSac: boolean;
+  isMit: boolean;
+  isMoHuyen: boolean; // placeholder unused
+  isMo: boolean; // mô
+  isMoHoi: boolean; // mổ
+  isMoSac: boolean; // mố
+  isMoi: boolean; // môi
+  isMoiSac: boolean; // mối
+  isMot: boolean; // mốt
+  isMoHornHoi: boolean; // mở
+  isMoHornSac: boolean; // mớ
+  isMoiHornSac: boolean; // mới
+  isOHatHoi: boolean; // ổ
+  isOHatSac: boolean; // ố
+  isOi: boolean; // ôi
+  isOiHoi: boolean; // ổi
+  isOiSac: boolean; // ối
+  isOm: boolean; // ôm
+  isOmSac: boolean; // ốm
+  isOHornHoi: boolean; // ở
+  isOiHorn: boolean; // ơi
+  isOiHornSac: boolean; // ới
+  isTi: boolean; // ti
+  isTiHoi: boolean; // tỉ
+  isTiSac: boolean; // tí
+  isTim: boolean; // tim
+  isTimSac: boolean; // tím
+  isTit: boolean; // tít
+  isToHat: boolean; // tô
+  isToHatHoi: boolean; // tổ
+  isToHatSac: boolean; // tố
+  isToi: boolean; // tôi
+  isToiSac: boolean; // tối
+  isTom: boolean; // tôm
+  isTot: boolean; // tốt
+  isToiHorn: boolean; // tơi
+  isToiHornSac: boolean; // tới
+  isTomHornHoi: boolean; // tởm
   isFirstPerson: boolean;
   isWord: boolean;
 }
@@ -109,6 +151,10 @@ export interface WorldConfig {
   hallway3Bottom: number;
   room4Top: number;
   room4Bottom: number;
+  hallway4Top: number;
+  hallway4Bottom: number;
+  room5Top: number;
+  room5Bottom: number;
   tileSize: number;
   tileDepth: number;
   tileStep: number;
@@ -141,7 +187,7 @@ export interface SavedProgress {
   } | null;
 }
 
-export type StartMode = 'continue' | 'level1' | 'level2' | 'level3' | 'level4' | 'restart';
+export type StartMode = 'continue' | 'level1' | 'level2' | 'level3' | 'level4' | 'level5' | 'restart';
 
 export const TUA_ACHIEVEMENT_ID =
   '5 giây trước tôi vừa nói là 5 giây trước tôi vừa nói là 5s trước tôi vừa nói là...';
@@ -178,6 +224,47 @@ export const ALL_DISCOVERABLE_WORDS: string[] = [
   'út',
   'quơ',
   'túa',
+  // Level 4
+  'im',
+  'ít',
+  'mi',
+  'mí',
+  'mít',
+  'mô',
+  'mổ',
+  'mố',
+  'môi',
+  'mối',
+  'mốt',
+  'mở',
+  'mớ',
+  'mới',
+  'ổ',
+  'ố',
+  'ôi',
+  'ổi',
+  'ối',
+  'ôm',
+  'ốm',
+  'ở',
+  'ơi',
+  'ới',
+  'ti',
+  'tỉ',
+  'tí',
+  'tim',
+  'tím',
+  'tít',
+  'tô',
+  'tổ',
+  'tố',
+  'tôi',
+  'tối',
+  'tôm',
+  'tốt',
+  'tơi',
+  'tới',
+  'tởm',
 ];
 
 export const EASTER_EGG_WORDS: string[] = [
@@ -203,6 +290,46 @@ export const EASTER_EGG_WORDS: string[] = [
   'út',
   'quơ',
   'túa',
+  'im',
+  'ít',
+  'mi',
+  'mí',
+  'mít',
+  'mô',
+  'mổ',
+  'mố',
+  'môi',
+  'mối',
+  'mốt',
+  'mở',
+  'mớ',
+  'mới',
+  'ổ',
+  'ố',
+  'ôi',
+  'ổi',
+  'ối',
+  'ôm',
+  'ốm',
+  'ở',
+  'ơi',
+  'ới',
+  'ti',
+  'tỉ',
+  'tí',
+  'tim',
+  'tím',
+  'tít',
+  'tô',
+  'tổ',
+  'tố',
+  'tôi',
+  'tối',
+  'tôm',
+  'tốt',
+  'tơi',
+  'tới',
+  'tởm',
 ];
 
 export const ROOM_WORDS: Record<1 | 2 | 3 | 4, string[]> = {
@@ -231,7 +358,52 @@ export const ROOM_WORDS: Record<1 | 2 | 3 | 4, string[]> = {
     'quơ',
     'túa',
   ],
-  4: ['tớ', 'tơ', 'ớ'],
+  4: [
+    'tớ',
+    'tơ',
+    'ớ',
+    'ớt',
+    'im',
+    'ít',
+    'mi',
+    'mí',
+    'mít',
+    'mô',
+    'mổ',
+    'mố',
+    'môi',
+    'mối',
+    'mốt',
+    'mở',
+    'mớ',
+    'mới',
+    'ổ',
+    'ố',
+    'ôi',
+    'ổi',
+    'ối',
+    'ôm',
+    'ốm',
+    'ở',
+    'ơi',
+    'ới',
+    'ti',
+    'tỉ',
+    'tí',
+    'tim',
+    'tím',
+    'tít',
+    'tô',
+    'tổ',
+    'tố',
+    'tôi',
+    'tối',
+    'tôm',
+    'tốt',
+    'tơi',
+    'tới',
+    'tởm',
+  ],
 };
 
 export interface AchievementDef {
@@ -295,87 +467,210 @@ export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
   á: {
     word: 'á',
     title: 'á',
-    meanings: ['(tht) tiếng thốt lên khi giật mình, sợ hãi hoặc đau đớn bất ngờ.'],
-    note: 'chú thích: hét to quá dễ vỡ luôn cả chữ đấy.',
+    meanings: ['(tht) tiếng thốt lên khi giật mình, sợ hãi hoặc đau bất ngờ.'],
+    note: 'chú thích: hét lớn quá dễ làm vỡ tung cả chữ.',
   },
   ác: {
     word: 'ác',
     title: 'ác',
-    meanings: ['(tt) độc ác, hung ác, có tâm địa xấu xa, thích làm hại người khác.'],
-    note: 'chú thích: "ác" ở đây là "ác nhân", thực ra chẳng ác...',
+    meanings: ['(tt) độc ác, hung ác, có tâm địa xấu xa.'],
+    note: 'chú thích: trong trò chơi là "ác nhân", nhưng gặp rồi mới thấy cũng không ác lắm.',
   },
   át: {
     word: 'át',
     title: 'át (quân bài)',
-    meanings: ['(dt) quân bài đặc biệt, thường có giá trị cao nhất trong bộ bài tú lơ khơ (ký hiệu A).'],
+    meanings: ['(dt) quân bài đặc biệt trong bộ bài tây (ký hiệu A), thường có giá trị cao nhất.'],
   },
   au: {
     word: 'au',
-    title: 'au (đỏ AU)',
-    meanings: ['(tt) màu đỏ tươi.'],
+    title: 'au (đỏ au)',
+    meanings: ['(tt) đỏ tươi, rực rỡ.'],
   },
   ca: {
     word: 'ca',
-    title: 'ca (CA hát)',
-    meanings: ['(đt) hát, biểu diễn giọng hát.'],
+    title: 'ca (ca hát)',
+    meanings: ['(đgt) hát, cất giọng theo giai điệu.'],
   },
   cá: {
     word: 'cá',
     title: 'cá',
-    meanings: ['(dt) động vật có xương sống ở dưới nước, thở bằng mang, bơi bằng vây.'],
-    note: 'chú thích: đem chiên giòn lên là có ngay một dĩa cá thơm phức.',
+    meanings: ['(dt) động vật có xương sống sống dưới nước, thở bằng mang và bơi bằng vây.'],
+    note: 'chú thích: thêm dấu sắc để chiên lên thành món cá thơm nóng.',
   },
   cát: {
     word: 'cát',
     title: 'cát',
-    meanings: ['(dt) những hạt đá, khoáng vật rất nhỏ và rời rạc, thường thấy ở bãi biển hay sa mạc.'],
-    note: 'chú thích: kéo chuột hoặc cho nhân vật đi ngang qua để nghịch cát.',
+    meanings: ['(dt) những hạt đá nhỏ li ti, rời rạc, thường có ở bãi biển hoặc sa mạc.'],
+    note: 'chú thích: kéo chuột hoặc đi ngang qua để nghịch cát.',
+  },
+  im: {
+    word: 'im',
+    title: 'im',
+    meanings: ['(đgt) không nói, không phát ra tiếng động.'],
+    note: 'chú thích: khi đang bật âm thanh mà ghép "im", mọi âm thanh sẽ tạm lặng.',
+  },
+  ít: {
+    word: 'ít',
+    title: 'ít',
+    meanings: ['(tt) không nhiều, có số lượng nhỏ.'],
+  },
+  mi: {
+    word: 'mi',
+    title: 'mi',
+    meanings: ['(đt) (PNMT) mày.'],
+    note: 'chú thích: "mi" là cách xưng hô thân mật hoặc ngang hàng tương đương "mày" trong phương ngữ miền Trung.',
+  },
+  mí: {
+    word: 'mí',
+    title: 'mí (mí mắt)',
+    meanings: ['(dt) lớp da mỏng viền quanh và che phủ bên ngoài nhãn cầu.'],
+  },
+  mít: {
+    word: 'mít',
+    title: 'mít',
+    meanings: ['(dt) loại quả lớn, vỏ có nhiều gai nhỏ, bên trong có múi vàng thơm ngọt.'],
+  },
+  mô: {
+    word: 'mô',
+    title: 'mô',
+    meanings: ['(đt) (PNMT) đâu.'],
+    note: 'chú thích: "mô" = đâu (PNMT). câu thoại "ở mô á? ở ni nì!" nghĩa là "ở đâu á? ở đây này!"',
+  },
+  mổ: {
+    word: 'mổ',
+    title: 'mổ',
+    meanings: ['(đgt) (chim) dùng mỏ gõ liên tiếp để nhặt thức ăn hoặc chích vào vật gì.'],
+  },
+  mố: {
+    word: 'mố',
+    title: 'mố (mố cầu)',
+    meanings: ['(dt) khối kết cấu xây ở hai đầu nhịp cầu, nối liền cầu với nền đường.'],
+  },
+  môi: {
+    word: 'môi',
+    title: 'môi',
+    meanings: ['(dt) bộ phận mềm viền quanh miệng.'],
+  },
+  mối: {
+    word: 'mối',
+    title: 'mối (con mối)',
+    meanings: ['(dt) côn trùng nhỏ sống thành đàn, hay đục gỗ và bò thành hàng trên tường.'],
+  },
+  mốt: {
+    word: 'mốt',
+    title: 'mốt',
+    meanings: ['(st) một, dùng đứng sau hàng chục từ hai mươi trở lên (hai mươi mốt, ba mươi mốt...).'],
+  },
+  mở: {
+    word: 'mở',
+    title: 'mở',
+    meanings: ['(đgt) làm cho lối đi hoặc cánh cửa thông ra, không còn khép kín.'],
+  },
+  mớ: {
+    word: 'mớ',
+    title: 'mớ (nói mớ)',
+    meanings: ['(đgt) nói lảm nhảm, không rõ chữ khi đang ngủ.'],
+  },
+  mới: {
+    word: 'mới',
+    title: 'mới',
+    meanings: ['(tt) vừa xuất hiện, chưa cũ, lần đầu tiên có.'],
+  },
+  ổ: {
+    word: 'ổ',
+    title: 'ổ (ổ cắm điện)',
+    meanings: ['(dt) thiết bị dùng để cắm phích điện và dẫn nguồn điện.'],
+  },
+  ố: {
+    word: 'ố',
+    title: 'ố (vết ố)',
+    meanings: ['(tt) bị bám bẩn loang lổ ngả màu vàng nâu, khó tẩy sạch.'],
+  },
+  ôi: {
+    word: 'ôi',
+    title: 'ôi',
+    meanings: ['(tht) tiếng thốt lên biểu lộ cảm xúc mạnh như ngạc nhiên, tiếc nuối hay chán ngán.'],
+  },
+  ổi: {
+    word: 'ổi',
+    title: 'ổi',
+    meanings: ['(dt) quả có vỏ xanh, ruột trắng hoặc hồng, vị giòn ngọt hơi chát.'],
+  },
+  ối: {
+    word: 'ối',
+    title: 'ối',
+    meanings: ['(tht) tiếng kêu thốt lên khi bất ngờ, giật mình.'],
+  },
+  ôm: {
+    word: 'ôm',
+    title: 'ôm',
+    meanings: ['(đgt) vòng tay qua người hoặc vật khác mà ép sát vào mình.'],
+  },
+  ốm: {
+    word: 'ốm',
+    title: 'ốm',
+    meanings: ['(tt) bị bệnh, không khỏe trong người; (PNMN) gầy gò, thiếu cân.'],
+  },
+  ở: {
+    word: 'ở',
+    title: 'ở',
+    meanings: ['(đgt) cư trú, sinh sống tại một nơi nào đó.'],
+  },
+  ơi: {
+    word: 'ơi',
+    title: 'ơi',
+    meanings: ['(tht) tiếng dùng để gọi hoặc đáp lại một cách thân mật.'],
+  },
+  ới: {
+    word: 'ới',
+    title: 'ới',
+    meanings: ['(đgt) cất tiếng gọi ai đó từ xa.'],
   },
   ớ: {
     word: 'ớ',
     title: 'ớ',
-    meanings: ['(tht) tiếng thốt lên tỏ ý ngạc nhiên, bất ngờ hoặc thắc mắc trước điều gì đó.'],
+    meanings: ['(tht) tiếng thốt lên tỏ ý ngạc nhiên, bất ngờ hoặc thắc mắc.'],
   },
   ớt: {
     word: 'ớt',
     title: 'ớt',
-    meanings: ['(dt) quả có vị cay nồng, khi chín thường chuyển màu đỏ rực.'],
-    note: 'chú thích: quả gì mà cay cay thế xin thưa rằng quả ớt: ăn vào thì nó làm sao? không sao! ăn vào thì sẽ... thè ra lửa =)))).',
+    meanings: ['(dt) quả nhỏ có vị cay nồng, khi chín thường chuyển sang màu đỏ.'],
+    note: 'chú thích: quả gì mà cay cay thế xin thưa rằng quả ớt — di chuột lại gần coi chừng bị khè lửa đấy!',
   },
   qua: {
     word: 'qua',
     title: 'qua',
     meanings: ['(đgt) đi từ bên này sang bên kia.'],
-    note: 'chú thích: nghĩa là "qua màn". cũng là một ứng cử viên sáng giá cho mở đầu.',
+    note: 'chú thích: dùng với nghĩa "qua màn", cũng là một từ mở đầu rất tự nhiên.',
     extraNote:
-      'từ này hóa ra cũng có thể dùng làm đại từ, nhưng mà nó là từ cổ và không phổ biến nên không được dùng với nghĩa đó nhé nhé.',
+      'từ này còn có thể dùng làm đại từ cổ, nhưng vì ít phổ biến nên trò chơi không dùng nghĩa đó.',
   },
   quá: {
     word: 'quá',
     title: 'quá',
     meanings: ['(pht) biểu thị mức độ vượt hẳn mức bình thường.'],
-    note: "chú thích: từ quá to lên, không phải vì quá nghĩa là to, không phải ý chỉ 'to quá', mà sự to ở đây ý chỉ mức độ lớn vượt mức bình thường",
+    note: 'chú thích: chữ phóng to lên để thể hiện mức độ vượt hẳn bình thường, không chỉ riêng chuyện kích thước.',
   },
   quát: {
     word: 'quát',
     title: 'quát',
     meanings: ['(đgt) nói rất lớn tiếng, gay gắt để trách mắng hoặc ra lệnh.'],
-    note: 'chú thích: asian mom...',
+    note: 'chú thích: nghe quen quen như lúc ở nhà bị mẹ mắng.',
   },
   quơ: {
     word: 'quơ',
     title: 'quơ',
-    meanings: ['(đgt) vung tay, đưa tay gạt hoặc khua khoắng qua lại xung quanh.'],
+    meanings: ['(đgt) vung tay, đưa tay gạt hoặc khua qua lại xung quanh.'],
   },
   ta: {
     word: 'ta',
     title: 'ta',
     meanings: [
-      '(đt sí) mình',
-      '(đt sn) chúng ta',
+      '(đt) mình (ngôi thứ nhất số ít).',
+      '(đt) chúng ta (ngôi thứ nhất số nhiều).',
       '(tt) thuộc về mình, của mình.',
     ],
-    note: "chú thích: nó là từ ngôi thứ nhất vừa ngắn vừa không dấu. thật là một 'ứng cử viên sáng giá' cho giai đoạn đầu!",
+    note: 'chú thích: vừa ngắn vừa không dấu, rất hợp để làm nhân vật đầu tiên người chơi điều khiển.',
   },
   tá: {
     word: 'tá',
@@ -384,50 +679,130 @@ export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
   },
   tác: {
     word: 'tác',
-    title: 'tác (TÁC GIẢ)',
-    meanings: ['(dt) tiếng gọi tắt của "tác giả" — người làm ra, sáng tạo ra tác phẩm.'],
+    title: 'tác (tác giả)',
+    meanings: ['(dt) cách gọi tắt của "tác giả" — người sáng tạo ra tác phẩm.'],
   },
   tau: {
     word: 'tau',
     title: 'tau',
     meanings: ['(đt) (PNMT) tao.'],
-    note: 'chú thích: thì cũng là từ ngôi thứ nhất mà ha. câu nói "mi làm chi rứa?" là cách nói PNMT của "mày làm gì thế?" (tôi tự dịch).',
+    note: 'chú thích: cũng là từ ngôi thứ nhất nên điều khiển được. câu "mi làm chi rứa?" nghĩa là "mày làm gì thế?"',
+  },
+  ti: {
+    word: 'ti',
+    title: 'ti',
+    meanings: ['(dt) núm nhỏ; tiếng gọi vui, thân mật.'],
+    note: 'chú thích: vừa ghép xong là hiện nhanh một tấm hình bất ngờ trong chớp mắt.',
+  },
+  tỉ: {
+    word: 'tỉ',
+    title: 'tỉ',
+    meanings: ['(st) một nghìn triệu (1 000 000 000).'],
+  },
+  tí: {
+    word: 'tí',
+    title: 'tí (con chuột)',
+    meanings: ['(dt) chi đầu tiên trong 12 địa chi (12 con giáp), mang hình tượng con chuột.'],
+    note: 'chú thích: trong từ điển chuẩn từ này thường được viết là "tý".',
+  },
+  tim: {
+    word: 'tim',
+    title: 'tim',
+    meanings: ['(dt) cơ quan bơm máu trong lồng ngực; biểu tượng của tình yêu.'],
+  },
+  tím: {
+    word: 'tím',
+    title: 'tím',
+    meanings: ['(tt) màu sắc pha giữa xanh lam và đỏ.'],
+  },
+  tít: {
+    word: 'tít',
+    title: 'tít',
+    meanings: ['(tt) tiếng kêu sắc, ngắn và đều của thiết bị điện tử.'],
+  },
+  tô: {
+    word: 'tô',
+    title: 'tô (tô màu)',
+    meanings: ['(đgt) quệt, vẽ phủ màu lên mặt giấy hoặc bề mặt đồ vật.'],
+  },
+  tổ: {
+    word: 'tổ',
+    title: 'tổ (tổ chim)',
+    meanings: ['(dt) nơi chim bện cành lá, cỏ khô để ở và đẻ trứng.'],
+  },
+  tố: {
+    word: 'tố',
+    title: 'tố (tố cáo)',
+    meanings: ['(đgt) trình báo cho người có trách nhiệm biết về hành vi sai trái.'],
+  },
+  tôi: {
+    word: 'tôi',
+    title: 'tôi',
+    meanings: ['(đt) từ tự xưng ngôi thứ nhất một cách lịch sự, trang trọng.'],
+    note: 'chú thích: cũng là từ ngôi thứ nhất nên điều khiển di chuyển được như "ta" và "tớ".',
+  },
+  tối: {
+    word: 'tối',
+    title: 'tối',
+    meanings: ['(tt) thiếu ánh sáng, mờ mịt, trời về đêm.'],
+  },
+  tôm: {
+    word: 'tôm',
+    title: 'tôm',
+    meanings: ['(dt) loài giáp xác sống ở nước; khi nấu chín chuyển màu đỏ cam.'],
+  },
+  tốt: {
+    word: 'tốt',
+    title: 'tốt (quân tốt)',
+    meanings: ['(dt) quân cờ nhỏ nhất trong cờ vua.', '(tt) hay, đẹp, đáng khen.'],
+    note: 'chú thích: kết hợp cả hai nghĩa thành quân tốt giơ ngón cái khen ngợi.',
   },
   tơ: {
     word: 'tơ',
-    title: 'tơ (TƠ nhện)',
-    meanings: ['(dt) sợi mảnh do nhện, tằm... tiết ra để giăng lưới hoặc làm kén.'],
+    title: 'tơ (tơ nhện)',
+    meanings: ['(dt) sợi mảnh do nhện hoặc tằm tiết ra để giăng lưới, làm kén.'],
   },
   tớ: {
     word: 'tớ',
     title: 'tớ',
-    meanings: ['(đt sí) tiếng tự xưng ở ngôi thứ nhất giữa bạn bè ngang hàng; mình, tôi.'],
-    note: 'chú thích: cũng là từ chỉ ngôi thứ nhất nên có thể điều khiển di chuyển được như "ta".',
+    meanings: ['(đt) cách tự xưng ngôi thứ nhất giữa bạn bè ngang hàng; mình, tôi.'],
+    note: 'chú thích: cũng là từ ngôi thứ nhất nên có thể điều khiển di chuyển được như "ta".',
+  },
+  tơi: {
+    word: 'tơi',
+    title: 'tơi',
+    meanings: ['(tt) trạng thái rời ra thành các hạt hoặc sợi nhỏ, không còn dính vào nhau.'],
+  },
+  tới: {
+    word: 'tới',
+    title: 'tới',
+    meanings: ['(đgt) đi đến nơi.'],
+  },
+  tởm: {
+    word: 'tởm',
+    title: 'tởm',
+    meanings: ['(tt) gây cảm giác ghê rợn, khó chịu đến mức muốn tránh xa.'],
   },
   tu: {
     word: 'tu',
-    title: 'tu (đi TU)',
-    meanings: [
-      '(đgt) tách mình ra khỏi đời sống bình thường để sống theo những quy giới nhất định của một tôn giáo.',
-    ],
-    note: 'chú thích: hình như là đi tu là không được kết hôn.',
+    title: 'tu (đi tu)',
+    meanings: ['(đgt) rèn luyện theo giới luật tôn giáo, tách khỏi sinh hoạt đời thường.'],
+    note: 'chú thích: đi tu là không được kết hôn.',
   },
   tú: {
     word: 'tú',
     title: 'tú (tú lơ khơ)',
-    meanings: ['(dt) tiếng gọi tắt của "tú lơ khơ" — bộ bài tây gồm 52 lá dùng để chơi.'],
+    meanings: ['(dt) cách gọi tắt của bộ bài tây gồm 52 lá.'],
   },
   tua: {
     word: 'tua',
     title: 'tua',
-    meanings: [
-      '(đgt) cuộn/kéo băng từ hoặc tiến trình video nhanh về phía trước hoặc lùi về phía sau (tua video).',
-    ],
+    meanings: ['(đgt) kéo nhanh băng hoặc tiến trình video tiến tới hay lùi lại.'],
   },
   túa: {
     word: 'túa',
     title: 'túa',
-    meanings: ['(đgt) tràn ra, đổ ra hoặc phun ra rất nhiều và nhanh cùng một lúc.'],
+    meanings: ['(đgt) tràn ra, đổ ra hoặc phun ra rất nhiều cùng một lúc.'],
   },
   ú: {
     word: 'ú',
@@ -437,12 +812,12 @@ export const WORD_DICTIONARY: Record<string, WordDictionaryEntry> = {
   úa: {
     word: 'úa',
     title: 'úa',
-    meanings: ['(tt) (lá cây, hoa) đã héo, ngả sang màu vàng xỉn, không còn tươi nữa.'],
+    meanings: ['(tt) (lá, hoa) đã héo, ngả sang màu vàng xỉn, không còn tươi.'],
   },
   út: {
     word: 'út',
     title: 'út',
-    meanings: ['(tt) nhỏ nhất, bé nhất hoặc cuối cùng trong cùng một nhóm (như em út, ngón út).'],
-    note: 'chú thích: vậy nên, sự bé, ngược lại với to của từ "quá" không phải như nóng với lạnh, hay tốt với xấu. sự bé ở đây là bé thật.',
+    meanings: ['(tt) nhỏ nhất, bé nhất hoặc cuối cùng trong nhóm (em út, ngón út).'],
+    note: 'chú thích: ngược với độ phóng đại của "quá", chữ "út" thu nhỏ thật về kích thước.',
   },
 };

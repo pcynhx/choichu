@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { isMobilePerformanceMode } from '../utils/theme';
 
-const W = 214;
-const H = 120;
+const W = 160;
+const H = 90;
 
 interface AnalogStaticOverlayProps {
   /** Optional element to apply subtle 1-2 frame horizontal VHS sync jitter during tape hiccups */
@@ -33,7 +33,7 @@ export const AnalogStaticOverlay: React.FC<AnalogStaticOverlayProps> = ({ stageR
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const mobile = isMobilePerformanceMode();
-    const frameIntervalMs = mobile ? 95 : 54; // ~10.5fps mobile, ~18.5fps desktop
+    const frameIntervalMs = mobile ? 115 : 70; // ~8.7fps mobile, ~14fps desktop
 
     let rafId = 0;
     let lastDraw = 0;

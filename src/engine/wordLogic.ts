@@ -7,13 +7,15 @@ export type DragZone =
   | 'hallway2'
   | 'room3'
   | 'hallway3'
-  | 'room4';
+  | 'room4'
+  | 'hallway4'
+  | 'room5';
 
 export const TONE_STACK_OFFSET_Y = 28;
 
 export const WORLD_CONFIG: WorldConfig = {
   worldWidth: 960,
-  worldHeight: 2784,
+  worldHeight: 3488,
   roomLeft: 70,
   roomRight: 890,
   room1Top: 80,
@@ -30,6 +32,10 @@ export const WORLD_CONFIG: WorldConfig = {
   hallway3Bottom: 2192,
   room4Top: 2192,
   room4Bottom: 2704,
+  hallway4Top: 2704,
+  hallway4Bottom: 2896,
+  room5Top: 2896,
+  room5Bottom: 3408,
   roomTop: 80,
   roomBottom: 592,
   tileSize: 56,
@@ -41,11 +47,11 @@ export const WORLD_CONFIG: WorldConfig = {
 };
 
 export function isToneChar(char: string): boolean {
-  return char === '´';
+  return char === '´' || char === '̉';
 }
 
 export function isVowelForTone(char: string): boolean {
-  return char === 'a' || char === 'ơ' || char === 'u';
+  return char === 'a' || char === 'ơ' || char === 'u' || char === 'ô' || char === 'i';
 }
 
 export function getTileTopHeight(char: string, cfg: WorldConfig): number {
@@ -60,10 +66,20 @@ export function getTileTotalHeight(char: string, cfg: WorldConfig): number {
   return getTileTopHeight(char, cfg) + getTileDepth(char, cfg);
 }
 
-function applyToneToChar(char: string): string {
+function applyToneToChar(char: string, toneChar = '´'): string {
+  if (toneChar === '̉') {
+    if (char === 'a') return 'ả';
+    if (char === 'ơ') return 'ở';
+    if (char === 'u') return 'ủ';
+    if (char === 'ô') return 'ổ';
+    if (char === 'i') return 'ỉ';
+    return char;
+  }
   if (char === 'a') return 'á';
   if (char === 'ơ') return 'ớ';
   if (char === 'u') return 'ú';
+  if (char === 'ô') return 'ố';
+  if (char === 'i') return 'í';
   return char;
 }
 
@@ -99,12 +115,24 @@ export function createRoom3Props(): LetterTile[] {
   ];
 }
 
+export function createRoom4Props(): LetterTile[] {
+  const y = WORLD_CONFIG.room4Top + 148;
+  return [
+    makeTile('tile-r4-m1', 'm', 216, y + 28, 1011),
+    makeTile('tile-r4-ohat', 'ô', 446, y + 26, 1013),
+    makeTile('tile-r4-i', 'i', 594, y + 18, 1014),
+    makeTile('tile-r4-t2', 't', 710, y + 72, 1015),
+    makeTile('tile-r4-hoi', '̉', 520, y - 34, 1016),
+  ];
+}
+
 export function ensureRoom2Tiles(tiles: LetterTile[]): LetterTile[] {
-  const existingIds = new Set(tiles.map((t) => t.id));
-  const missing = [...createRoom2Props(), ...createRoom3Props()].filter(
+  const cleaned = tiles.filter((t) => t.id !== 'tile-r4-m2');
+  const existingIds = new Set(cleaned.map((t) => t.id));
+  const missing = [...createRoom2Props(), ...createRoom3Props(), ...createRoom4Props()].filter(
     (p) => !existingIds.has(p.id)
   );
-  return missing.length > 0 ? [...tiles, ...missing] : tiles;
+  return missing.length > 0 ? [...cleaned, ...missing] : cleaned;
 }
 
 export function createContinuousWorldTiles(): LetterTile[] {
@@ -117,6 +145,7 @@ export function createContinuousWorldTiles(): LetterTile[] {
     makeTile('tile-a2', 'a', 700, startY + 40, 505),
     ...createRoom2Props(),
     ...createRoom3Props(),
+    ...createRoom4Props(),
   ];
 }
 
@@ -132,6 +161,7 @@ export function createLevel2Tiles(): LetterTile[] {
     makeTile('tile-a2', 'a', quaX + WORLD_CONFIG.tileStep * 2, r1Y, 505),
     ...createRoom2Props(),
     ...createRoom3Props(),
+    ...createRoom4Props(),
   ];
 }
 
@@ -147,6 +177,7 @@ export function createLevel3Tiles(): LetterTile[] {
     makeTile('tile-t', 't', 422, r3SpawnY, 101),
     makeTile('tile-a1', 'a', 422 + WORLD_CONFIG.tileStep, r3SpawnY, 202),
     ...createRoom3Props(),
+    ...createRoom4Props(),
   ];
 }
 
@@ -166,6 +197,16 @@ export function createLevel4Tiles(): LetterTile[] {
     makeTile('tile-t', 't', 422, r4SpawnY, 101),
     makeTile('tile-r3-o', 'ơ', 422 + WORLD_CONFIG.tileStep, r4SpawnY, 808),
     makeTile('tile-r3-sac', '´', 422 + WORLD_CONFIG.tileStep, r4SpawnY - TONE_STACK_OFFSET_Y, 909),
+    ...createRoom4Props(),
+  ];
+}
+
+export function createLevel5Tiles(): LetterTile[] {
+  const r5SpawnY = WORLD_CONFIG.room5Top + 60;
+  return [
+    makeTile('tile-t', 't', 422, r5SpawnY, 101),
+    makeTile('tile-r3-o', 'ơ', 422 + WORLD_CONFIG.tileStep, r5SpawnY, 808),
+    makeTile('tile-r3-sac', '´', 422 + WORLD_CONFIG.tileStep, r5SpawnY - TONE_STACK_OFFSET_Y, 909),
   ];
 }
 
@@ -181,7 +222,9 @@ export function getTileDragZone(
   if (y < cfg.room3Top) return 'hallway2';
   if (y + tileH <= cfg.room3Bottom) return 'room3';
   if (y < cfg.room4Top) return 'hallway3';
-  return 'room4';
+  if (y + tileH <= cfg.room4Bottom) return 'room4';
+  if (y < cfg.room5Top) return 'hallway4';
+  return 'room5';
 }
 
 export function getZoneBounds(
@@ -214,6 +257,14 @@ export function getZoneBounds(
       maxY: cfg.room4Top - 4,
     };
   }
+  if (zone === 'hallway4') {
+    return {
+      minX: cfg.passageLeft + 4,
+      maxX: cfg.passageRight - cfg.tileSize - 4,
+      minY: cfg.room4Bottom - tileH + 2,
+      maxY: cfg.room5Top - 4,
+    };
+  }
   const minX = cfg.roomLeft + 10;
   const maxX = cfg.roomRight - cfg.tileSize - 10;
   const top =
@@ -223,7 +274,9 @@ export function getZoneBounds(
         ? cfg.room2Top
         : zone === 'room3'
           ? cfg.room3Top
-          : cfg.room4Top;
+          : zone === 'room4'
+            ? cfg.room4Top
+            : cfg.room5Top;
   const bottom =
     zone === 'room1'
       ? cfg.room1Bottom
@@ -231,7 +284,9 @@ export function getZoneBounds(
         ? cfg.room2Bottom
         : zone === 'room3'
           ? cfg.room3Bottom
-          : cfg.room4Bottom;
+          : zone === 'room4'
+            ? cfg.room4Bottom
+            : cfg.room5Bottom;
   return {
     minX,
     maxX,
@@ -358,12 +413,55 @@ export const RECOGNIZED_WORDS = new Set([
   'cá',
   'cát',
   'túa',
+  // Level 4 words ("mơ" intentionally reserved)
+  'im',
+  'ít',
+  'mi',
+  'mí',
+  'mít',
+  'mô',
+  'mổ',
+  'mố',
+  'môi',
+  'mối',
+  'mốt',
+  'mở',
+  'mớ',
+  'mới',
+  'ổ',
+  'ố',
+  'ôi',
+  'ổi',
+  'ối',
+  'ôm',
+  'ốm',
+  'ở',
+  'ơi',
+  'ới',
+  'ti',
+  'tỉ',
+  'tí',
+  'tim',
+  'tím',
+  'tít',
+  'tô',
+  'tổ',
+  'tố',
+  'tôi',
+  'tối',
+  'tôm',
+  'tốt',
+  'tơi',
+  'tới',
+  'tởm',
 ]);
 
 function stripSimpleTone(ch: string): string {
-  if (ch === 'á') return 'a';
-  if (ch === 'ớ') return 'ơ';
-  if (ch === 'ú') return 'u';
+  if (ch === 'á' || ch === 'ả') return 'a';
+  if (ch === 'ớ' || ch === 'ở') return 'ơ';
+  if (ch === 'ú' || ch === 'ủ') return 'u';
+  if (ch === 'ố' || ch === 'ổ') return 'ô';
+  if (ch === 'í' || ch === 'ỉ') return 'i';
   return ch;
 }
 
@@ -418,6 +516,47 @@ function makeWordGroup(text: string, tiles: LetterTile[]): WordGroup {
     isCat: text === 'cát',
     isQuo: text === 'quơ',
     isTuaSac: text === 'túa',
+    isIm: text === 'im',
+    isIt: text === 'ít',
+    isMi: text === 'mi',
+    isMiSac: text === 'mí',
+    isMit: text === 'mít',
+    isMoHuyen: false,
+    isMo: text === 'mô',
+    isMoHoi: text === 'mổ',
+    isMoSac: text === 'mố',
+    isMoi: text === 'môi',
+    isMoiSac: text === 'mối',
+    isMot: text === 'mốt',
+    isMoHornHoi: text === 'mở',
+    isMoHornSac: text === 'mớ',
+    isMoiHornSac: text === 'mới',
+    isOHatHoi: text === 'ổ',
+    isOHatSac: text === 'ố',
+    isOi: text === 'ôi',
+    isOiHoi: text === 'ổi',
+    isOiSac: text === 'ối',
+    isOm: text === 'ôm',
+    isOmSac: text === 'ốm',
+    isOHornHoi: text === 'ở',
+    isOiHorn: text === 'ơi',
+    isOiHornSac: text === 'ới',
+    isTi: text === 'ti',
+    isTiHoi: text === 'tỉ',
+    isTiSac: text === 'tí',
+    isTim: text === 'tim',
+    isTimSac: text === 'tím',
+    isTit: text === 'tít',
+    isToHat: text === 'tô',
+    isToHatHoi: text === 'tổ',
+    isToHatSac: text === 'tố',
+    isToi: text === 'tôi',
+    isToiSac: text === 'tối',
+    isTom: text === 'tôm',
+    isTot: text === 'tốt',
+    isToiHorn: text === 'tơi',
+    isToiHornSac: text === 'tới',
+    isTomHornHoi: text === 'tởm',
     isFirstPerson: isFirstPersonWord(text),
     isWord: RECOGNIZED_WORDS.has(text),
   };
@@ -501,7 +640,10 @@ export function computeWordGroups(
 
     const pushChainGroup = (subChain: LetterTile[]) => {
       const subText = subChain
-        .map((t) => (vowelToneMap.has(t.id) ? applyToneToChar(t.char) : t.char))
+        .map((t) => {
+          const tone = vowelToneMap.get(t.id);
+          return tone ? applyToneToChar(t.char, tone.char) : t.char;
+        })
         .join('');
       const attachedTones: LetterTile[] = [];
       for (const t of subChain) {
@@ -512,7 +654,10 @@ export function computeWordGroups(
     };
 
     const fullText = chain
-      .map((t) => (vowelToneMap.has(t.id) ? applyToneToChar(t.char) : t.char))
+      .map((t) => {
+        const tone = vowelToneMap.get(t.id);
+        return tone ? applyToneToChar(t.char, tone.char) : t.char;
+      })
       .join('');
 
     // If an unrecognized chain accidentally glued stray tile(s) onto the LEFT of a valid first-person word
@@ -522,7 +667,10 @@ export function computeWordGroups(
       for (let i = 1; i < chain.length; i++) {
         const suffixText = chain
           .slice(i)
-          .map((t) => (vowelToneMap.has(t.id) ? applyToneToChar(t.char) : t.char))
+          .map((t) => {
+            const tone = vowelToneMap.get(t.id);
+            return tone ? applyToneToChar(t.char, tone.char) : t.char;
+          })
           .join('');
         if (FIRST_PERSON_PRONOUNS.has(suffixText)) {
           splitIdx = i;
@@ -568,29 +716,71 @@ export function findSnapCandidate(
     (t) => t.id !== dragTileId && getTileDragZone(t.y, cfg, t.char) === activeZone
   );
 
-  // Special snapping for tone mark (`´`): snaps flush directly above a vowel (`a`, `ơ`, `u`)
+  // Special snapping for tone marks (`´`, `̉`): snaps above a vowel or REPLACES an existing tone mark
   if (dragged && isToneChar(dragged.char)) {
-    let bestStack: { vowel: LetterTile; x: number; y: number; dist: number } | null = null;
+    let bestReplaceTone: { tile: LetterTile; dist: number } | null = null;
+    for (const t of others) {
+      if (!isToneChar(t.char)) continue;
+      const d = Math.hypot(
+        dragCx - (t.x + cfg.tileSize / 2),
+        dragCy - (t.y + getTileTopHeight(t.char, cfg) / 2)
+      );
+      if (d < 36 && (!bestReplaceTone || d < bestReplaceTone.dist)) {
+        bestReplaceTone = { tile: t, dist: d };
+      }
+    }
+    if (bestReplaceTone) {
+      return {
+        kind: 'replace',
+        x: bestReplaceTone.tile.x,
+        y: bestReplaceTone.tile.y,
+        targetTileId: bestReplaceTone.tile.id,
+      };
+    }
+
+    let bestStack: {
+      vowel: LetterTile;
+      x: number;
+      y: number;
+      dist: number;
+      replaceTone?: LetterTile;
+    } | null = null;
     for (const v of others) {
       if (!isVowelForTone(v.char)) continue;
       const slotX = v.x;
       const slotY = v.y - TONE_STACK_OFFSET_Y;
       if (slotY < bounds.minY || slotY > bounds.maxY) continue;
-      const overlaps = others.some(
+      const overlappingOthers = others.filter(
         (t) =>
           t.id !== v.id &&
           tilesOverlap(slotX, slotY, t.x, t.y, cfg, 0, 0, dragged.char, t.char)
       );
-      if (overlaps) continue;
+      // Allow replacing if the only overlapping tile above this vowel is another tone mark
+      let replaceTone: LetterTile | undefined;
+      if (overlappingOthers.length > 0) {
+        if (overlappingOthers.length === 1 && isToneChar(overlappingOthers[0].char)) {
+          replaceTone = overlappingOthers[0];
+        } else {
+          continue;
+        }
+      }
       const d = Math.hypot(
         dragCx - (slotX + cfg.tileSize / 2),
         dragCy - (slotY + dragTopH / 2)
       );
       if (d < 56 && (!bestStack || d < bestStack.dist)) {
-        bestStack = { vowel: v, x: slotX, y: slotY, dist: d };
+        bestStack = { vowel: v, x: slotX, y: slotY, dist: d, replaceTone };
       }
     }
     if (bestStack) {
+      if (bestStack.replaceTone) {
+        return {
+          kind: 'replace',
+          x: bestStack.replaceTone.x,
+          y: bestStack.replaceTone.y,
+          targetTileId: bestStack.replaceTone.id,
+        };
+      }
       return {
         kind: 'stackTop',
         x: bestStack.x,

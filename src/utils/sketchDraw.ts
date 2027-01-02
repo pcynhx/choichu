@@ -393,6 +393,16 @@ subscribeFontStyle(clearWorldCaches);
 subscribeHardcoreMode(clearWorldCaches);
 subscribeMobilePerformanceMode(clearWorldCaches);
 
+// Re-bake cached floor numerals once web fonts finish loading so fallback fonts never stick
+if (typeof document !== 'undefined' && document.fonts) {
+  void document.fonts.ready.then(() => {
+    clearWorldCaches();
+  });
+  document.fonts.addEventListener?.('loadingdone', () => {
+    clearWorldCaches();
+  });
+}
+
 export function drawStaticContinuousWorld(
   ctx: CanvasRenderingContext2D,
   cfg: WorldConfig,
@@ -434,13 +444,15 @@ export function drawStaticContinuousWorld(
         room3Bottom,
         room4Top,
         room4Bottom,
+        room5Top,
+        room5Bottom,
         passageLeft,
         passageRight,
       } = cfg;
       const wallThick = 14;
       const wallFaceH = 26;
 
-      // 1. Synchronized continuous 64x64 paper floor grid across Rooms 1 -> 2 -> 3 -> 4
+      // 1. Synchronized continuous 64x64 paper floor grid across Rooms 1 -> 2 -> 3 -> 4 -> 5
       octx.save();
       octx.strokeStyle = boilOn ? 'rgba(38, 24, 16, 0.088)' : 'rgba(38, 24, 16, 0.068)';
       octx.lineWidth = 1.05;
@@ -449,16 +461,17 @@ export function drawStaticContinuousWorld(
 
       for (let gx = roomLeft + cell; gx < roomRight; gx += cell) {
         if (gx > passageLeft && gx < passageRight) {
-          sketchLine(octx, gx, room1Top, gx, room4Bottom, s++, 1.05, false);
+          sketchLine(octx, gx, room1Top, gx, room5Bottom, s++, 1.05, false);
         } else {
           sketchLine(octx, gx, room1Top, gx, room1Bottom, s++, 1.05, false);
           sketchLine(octx, gx, room2Top, gx, room2Bottom, s++, 1.05, false);
           sketchLine(octx, gx, room3Top, gx, room3Bottom, s++, 1.05, false);
           sketchLine(octx, gx, room4Top, gx, room4Bottom, s++, 1.05, false);
+          sketchLine(octx, gx, room5Top, gx, room5Bottom, s++, 1.05, false);
         }
       }
 
-      for (let gy = room1Top + cell; gy < room4Bottom; gy += cell) {
+      for (let gy = room1Top + cell; gy < room5Bottom; gy += cell) {
         if (gy < room1Bottom) {
           sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
         } else if (gy <= room2Top) {
@@ -471,6 +484,10 @@ export function drawStaticContinuousWorld(
           sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
         } else if (gy <= room4Top) {
           sketchLine(octx, passageLeft, gy, passageRight, gy, s++, 1.05, false);
+        } else if (gy < room4Bottom) {
+          sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
+        } else if (gy <= room5Top) {
+          sketchLine(octx, passageLeft, gy, passageRight, gy, s++, 1.05, false);
         } else {
           sketchLine(octx, roomLeft, gy, roomRight, gy, s++, 1.05, false);
         }
@@ -482,6 +499,7 @@ export function drawStaticContinuousWorld(
       const r2Cy = (room2Top + room2Bottom) / 2 + 6;
       const r3Cy = (room3Top + room3Bottom) / 2 + 6;
       const r4Cy = (room4Top + room4Bottom) / 2 + 6;
+      const r5Cy = (room5Top + room5Bottom) / 2 + 6;
       octx.fillStyle = 'rgba(38, 24, 16, 0.08)';
       octx.font = '700 160px "Mynerve", cursive';
       octx.textAlign = 'center';
@@ -502,10 +520,7 @@ export function drawStaticContinuousWorld(
       drawFloorLabel('2', rCx, r2Cy, 812);
       drawFloorLabel('3', rCx, r3Cy, 813);
       drawFloorLabel('4', rCx, r4Cy, 814);
-
-      octx.fillStyle = 'rgba(38, 24, 16, 0.27)';
-      octx.font = '700 20px "Mynerve", cursive';
-      drawFloorLabel('hoàn thành màn 3 • sắp có màn 4!', rCx, r4Cy + 115, 815);
+      drawFloorLabel('5', rCx, r5Cy, 815);
 
       // Uniform paper grain stipples (shift subtly between boil frames)
       octx.fillStyle = 'rgba(38, 24, 16, 0.095)';
@@ -526,9 +541,11 @@ export function drawStaticContinuousWorld(
       addStipples(roomLeft, roomRight, room3Top, room3Bottom, 65);
       addStipples(passageLeft, passageRight, room3Bottom, room4Top, 16);
       addStipples(roomLeft, roomRight, room4Top, room4Bottom, 65);
+      addStipples(passageLeft, passageRight, room4Bottom, room5Top, 16);
+      addStipples(roomLeft, roomRight, room5Top, room5Bottom, 65);
       octx.restore();
 
-      // 2. Static Wall Fills & Hatches (Rooms 1 -> 4 + Hallways 1 -> 3)
+      // 2. Static Wall Fills & Hatches (Rooms 1 -> 5 + Hallways 1 -> 4)
       const r1OuterTop = room1Top - wallFaceH - wallThick;
       const r1OuterBot = room1Bottom + wallThick;
       const r2OuterTop = room2Top - wallFaceH - wallThick;
@@ -537,6 +554,8 @@ export function drawStaticContinuousWorld(
       const r3OuterBot = room3Bottom + wallThick;
       const r4OuterTop = room4Top - wallFaceH - wallThick;
       const r4OuterBot = room4Bottom + wallThick;
+      const r5OuterTop = room5Top - wallFaceH - wallThick;
+      const r5OuterBot = room5Bottom + wallThick;
 
       const fillHatchedWall = (x: number, y: number, w: number, h: number, seed: number, alpha = 0.22) => {
         if (w <= 0 || h <= 0) return;
@@ -585,14 +604,28 @@ export function drawStaticContinuousWorld(
       fillHatchedWall(passageLeft - wallThick, r3OuterBot, wallThick, r4OuterTop - r3OuterBot, 227);
       fillHatchedWall(passageRight, r3OuterBot, wallThick, r4OuterTop - r3OuterBot, 228);
 
-      // Room 4 walls (open top passage, enclosed bottom)
+      // Room 4 walls (open top AND bottom passage toward Level 5)
       fillHatchedWall(roomLeft - wallThick, r4OuterTop, wallThick, r4OuterBot - r4OuterTop, 229);
       fillHatchedWall(roomRight, r4OuterTop, wallThick, r4OuterBot - r4OuterTop, 230);
       fillHatchedWall(roomLeft, r4OuterTop, passageLeft - roomLeft, wallThick, 231);
       fillHatchedWall(passageRight, r4OuterTop, roomRight - passageRight, wallThick, 232);
       fillHatchedWall(roomLeft, room4Top - wallFaceH, passageLeft - roomLeft, wallFaceH, 233, 0.42);
       fillHatchedWall(passageRight, room4Top - wallFaceH, roomRight - passageRight, wallFaceH, 234, 0.42);
-      fillHatchedWall(roomLeft, room4Bottom, roomRight - roomLeft, wallThick, 235);
+      fillHatchedWall(roomLeft, room4Bottom, passageLeft - roomLeft, wallThick, 235);
+      fillHatchedWall(passageRight, room4Bottom, roomRight - passageRight, wallThick, 236);
+
+      // Hallway 4 side walls
+      fillHatchedWall(passageLeft - wallThick, r4OuterBot, wallThick, r5OuterTop - r4OuterBot, 237);
+      fillHatchedWall(passageRight, r4OuterBot, wallThick, r5OuterTop - r4OuterBot, 238);
+
+      // Room 5 walls (empty room — open top passage from Level 4, solid bottom wall)
+      fillHatchedWall(roomLeft - wallThick, r5OuterTop, wallThick, r5OuterBot - r5OuterTop, 239);
+      fillHatchedWall(roomRight, r5OuterTop, wallThick, r5OuterBot - r5OuterTop, 240);
+      fillHatchedWall(roomLeft, r5OuterTop, passageLeft - roomLeft, wallThick, 241);
+      fillHatchedWall(passageRight, r5OuterTop, roomRight - passageRight, wallThick, 242);
+      fillHatchedWall(roomLeft, room5Top - wallFaceH, passageLeft - roomLeft, wallFaceH, 243, 0.42);
+      fillHatchedWall(passageRight, room5Top - wallFaceH, roomRight - passageRight, wallFaceH, 244, 0.42);
+      fillHatchedWall(roomLeft, room5Bottom, roomRight - roomLeft, wallThick, 245);
 
       // 3. Static Ink Outlines
       octx.strokeStyle = '#261810';
@@ -672,8 +705,30 @@ export function drawStaticContinuousWorld(
       sketchLine(octx, passageRight, room4Top, roomRight, room4Top, 359, 0.9);
       sketchLine(octx, roomLeft, room4Top - wallFaceH, roomLeft, room4Bottom, 360, 0.9);
       sketchLine(octx, roomRight, room4Top - wallFaceH, roomRight, room4Bottom, 361, 0.9);
-      sketchLine(octx, roomLeft, room4Bottom, roomRight, room4Bottom, 362, 0.9);
-      sketchLine(octx, roomLeft - wallThick, r4OuterBot, roomRight + wallThick, r4OuterBot, 363, 0.9);
+      sketchLine(octx, roomLeft, room4Bottom, passageLeft, room4Bottom, 362, 0.9);
+      sketchLine(octx, passageRight, room4Bottom, roomRight, room4Bottom, 363, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r4OuterBot, passageLeft - wallThick, r4OuterBot, 364, 0.9);
+      sketchLine(octx, passageRight + wallThick, r4OuterBot, roomRight + wallThick, r4OuterBot, 365, 0.9);
+
+      // Hallway 4 outline
+      sketchLine(octx, passageLeft - wallThick, r4OuterBot, passageLeft - wallThick, r5OuterTop, 366, 0.9);
+      sketchLine(octx, passageRight + wallThick, r4OuterBot, passageRight + wallThick, r5OuterTop, 367, 0.9);
+      sketchLine(octx, passageLeft, room4Bottom, passageLeft, room5Top, 368, 0.9);
+      sketchLine(octx, passageRight, room4Bottom, passageRight, room5Top, 369, 0.9);
+
+      // Room 5 outline (open top passage, closed bottom wall)
+      sketchLine(octx, roomLeft - wallThick, r5OuterTop, passageLeft - wallThick, r5OuterTop, 370, 0.9);
+      sketchLine(octx, passageRight + wallThick, r5OuterTop, roomRight + wallThick, r5OuterTop, 371, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r5OuterTop, roomLeft - wallThick, r5OuterBot, 372, 0.9);
+      sketchLine(octx, roomRight + wallThick, r5OuterTop, roomRight + wallThick, r5OuterBot, 373, 0.9);
+      sketchLine(octx, roomLeft, room5Top - wallFaceH, passageLeft, room5Top - wallFaceH, 374, 0.9);
+      sketchLine(octx, passageRight, room5Top - wallFaceH, roomRight, room5Top - wallFaceH, 375, 0.9);
+      sketchLine(octx, roomLeft, room5Top, passageLeft, room5Top, 376, 0.9);
+      sketchLine(octx, passageRight, room5Top, roomRight, room5Top, 377, 0.9);
+      sketchLine(octx, roomLeft, room5Top - wallFaceH, roomLeft, room5Bottom, 378, 0.9);
+      sketchLine(octx, roomRight, room5Top - wallFaceH, roomRight, room5Bottom, 379, 0.9);
+      sketchLine(octx, roomLeft, room5Bottom, roomRight, room5Bottom, 380, 0.9);
+      sketchLine(octx, roomLeft - wallThick, r5OuterBot, roomRight + wallThick, r5OuterBot, 381, 0.9);
     }
 
     cachedContinuousWorld = {
@@ -856,7 +911,9 @@ export function drawRoomRimsAndPassage(
   door2Locked = false,
   door3Anim = 0,
   door3Locked = false,
-  room1ExitAnim = 1
+  room1ExitAnim = 1,
+  door4Anim = 0,
+  door4Locked = false
 ) {
   drawPassageDoorAtY(ctx, cfg.room1Bottom, cfg.passageLeft, cfg.passageRight, door1Anim, 0, door1Locked);
   if (room1ExitAnim < 0.99) {
@@ -864,6 +921,7 @@ export function drawRoomRimsAndPassage(
   }
   drawPassageDoorAtY(ctx, cfg.room2Bottom, cfg.passageLeft, cfg.passageRight, door2Anim, 100, door2Locked);
   drawPassageDoorAtY(ctx, cfg.room3Bottom, cfg.passageLeft, cfg.passageRight, door3Anim, 200, door3Locked);
+  drawPassageDoorAtY(ctx, cfg.room4Bottom, cfg.passageLeft, cfg.passageRight, door4Anim, 300, door4Locked);
 }
 
 export function drawMoveRipples(ctx: CanvasRenderingContext2D, ripples: MoveRipple[]) {
@@ -1581,9 +1639,10 @@ export function draw25DTile(
     ctx.font = '700 34px "Mynerve", cursive';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    if (tile.char === '´') {
+    if (tile.char === '´' || tile.char === '̉') {
+      const sampleToneChar = tile.char === '̉' ? 'ả' : 'á';
       const mA = ctx.measureText('a');
-      const mAc = ctx.measureText('á');
+      const mAc = ctx.measureText(sampleToneChar);
       const ascA = mA.actualBoundingBoxAscent || 16;
       const ascAc = mAc.actualBoundingBoxAscent || 26;
       if (ascAc > ascA + 3) {
@@ -1595,7 +1654,7 @@ export function draw25DTile(
           ctx.beginPath();
           ctx.rect(drawX + 4, drawY + 2, tileSize - 8, clipBot - (drawY + 2));
           ctx.clip();
-          ctx.fillText('á', cx, baseY);
+          ctx.fillText(sampleToneChar, cx, baseY);
           ctx.restore();
         }
       } else {
@@ -2766,6 +2825,8 @@ export function drawToSpiderwebs(
   ctx.rect(cfg.roomLeft, cfg.room3Top, cfg.roomRight - cfg.roomLeft, cfg.room3Bottom - cfg.room3Top);
   ctx.rect(cfg.passageLeft, cfg.room3Bottom, cfg.passageRight - cfg.passageLeft, cfg.room4Top - cfg.room3Bottom);
   ctx.rect(cfg.roomLeft, cfg.room4Top, cfg.roomRight - cfg.roomLeft, cfg.room4Bottom - cfg.room4Top);
+  ctx.rect(cfg.passageLeft, cfg.room4Bottom, cfg.passageRight - cfg.passageLeft, cfg.room5Top - cfg.room4Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room5Top, cfg.roomRight - cfg.roomLeft, cfg.room5Bottom - cfg.room5Top);
   ctx.clip();
 
   const rayCount = 28;
@@ -3456,6 +3517,8 @@ export function drawOtFloorAndWallScorch(
   ctx.rect(cfg.roomLeft, cfg.room3Top, cfg.roomRight - cfg.roomLeft, cfg.room3Bottom - cfg.room3Top);
   ctx.rect(cfg.passageLeft, cfg.room3Bottom, cfg.passageRight - cfg.passageLeft, cfg.room4Top - cfg.room3Bottom);
   ctx.rect(cfg.roomLeft, cfg.room4Top, cfg.roomRight - cfg.roomLeft, cfg.room4Bottom - cfg.room4Top);
+  ctx.rect(cfg.passageLeft, cfg.room4Bottom, cfg.passageRight - cfg.passageLeft, cfg.room5Top - cfg.room4Bottom);
+  ctx.rect(cfg.roomLeft, cfg.room5Top, cfg.roomRight - cfg.roomLeft, cfg.room5Bottom - cfg.room5Top);
   ctx.clip();
 
   const fireInk = makeFireInkGrad(radius);
@@ -3469,9 +3532,9 @@ export function drawOtFloorAndWallScorch(
   for (let gx = cfg.roomLeft + cell; gx < cfg.roomRight; gx += cell) {
     if (Math.abs(gx - cx) > radius) continue;
     ctx.moveTo(gx, Math.max(cfg.room1Top, cy - radius));
-    ctx.lineTo(gx, Math.min(cfg.room4Bottom, cy + radius));
+    ctx.lineTo(gx, Math.min(cfg.room5Bottom, cy + radius));
   }
-  for (let gy = cfg.room1Top + cell; gy < cfg.room4Bottom; gy += cell) {
+  for (let gy = cfg.room1Top + cell; gy < cfg.room5Bottom; gy += cell) {
     if (Math.abs(gy - cy) > radius) continue;
     ctx.moveTo(Math.max(cfg.roomLeft, cx - radius), gy);
     ctx.lineTo(Math.min(cfg.roomRight, cx + radius), gy);
@@ -3558,7 +3621,15 @@ export function drawOtFloorAndWallScorch(
     { x: cfg.roomRight, y: cfg.room4Top - wallFaceH - wallThick, w: wallThick, h: cfg.room4Bottom - cfg.room4Top + wallFaceH + wallThick * 2 },
     { x: cfg.roomLeft, y: cfg.room4Top - wallFaceH - wallThick, w: cfg.passageLeft - cfg.roomLeft, h: wallFaceH + wallThick },
     { x: cfg.passageRight, y: cfg.room4Top - wallFaceH - wallThick, w: cfg.roomRight - cfg.passageRight, h: wallFaceH + wallThick },
-    { x: cfg.roomLeft, y: cfg.room4Bottom, w: cfg.roomRight - cfg.roomLeft, h: wallThick },
+    { x: cfg.roomLeft, y: cfg.room4Bottom, w: cfg.passageLeft - cfg.roomLeft, h: wallThick },
+    { x: cfg.passageRight, y: cfg.room4Bottom, w: cfg.roomRight - cfg.passageRight, h: wallThick },
+    { x: cfg.passageLeft - wallThick, y: cfg.room4Bottom + wallThick, w: wallThick, h: cfg.room5Top - cfg.room4Bottom - wallThick },
+    { x: cfg.passageRight, y: cfg.room4Bottom + wallThick, w: wallThick, h: cfg.room5Top - cfg.room4Bottom - wallThick },
+    { x: cfg.roomLeft - wallThick, y: cfg.room5Top - wallFaceH - wallThick, w: wallThick, h: cfg.room5Bottom - cfg.room5Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomRight, y: cfg.room5Top - wallFaceH - wallThick, w: wallThick, h: cfg.room5Bottom - cfg.room5Top + wallFaceH + wallThick * 2 },
+    { x: cfg.roomLeft, y: cfg.room5Top - wallFaceH - wallThick, w: cfg.passageLeft - cfg.roomLeft, h: wallFaceH + wallThick },
+    { x: cfg.passageRight, y: cfg.room5Top - wallFaceH - wallThick, w: cfg.roomRight - cfg.passageRight, h: wallFaceH + wallThick },
+    { x: cfg.roomLeft, y: cfg.room5Bottom, w: cfg.roomRight - cfg.roomLeft, h: wallThick },
   ];
 
   const wallReach = 180;
@@ -4434,51 +4505,41 @@ export function drawCaSacFriedFish(
   if (fishTilt !== 0) ctx.rotate(fishTilt);
   ctx.scale(s, s);
 
-  // Soft ground shadow under the floating real fried fish photo
+  // Soft natural drop shadow only (no sketch border or dashed stroke)
   ctx.fillStyle = 'rgba(38, 24, 16, 0.22)';
   ctx.beginPath();
-  ctx.ellipse(0, 30 + hoverLift * 0.45, 58, 12, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 30 + hoverLift * 0.45, 58, 11, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  if (isHovered) {
-    ctx.strokeStyle = 'rgba(180, 83, 9, 0.55)';
-    ctx.lineWidth = 2.2;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.ellipse(0, 2, 70, 42, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
   if (sprite) {
-    const drawW = 136;
+    const drawW = 140;
     const drawH = drawW * (sprite.height / Math.max(1, sprite.width));
-    ctx.save();
-    if (!isMobilePerformanceMode()) {
-      ctx.shadowColor = 'rgba(38, 24, 16, 0.26)';
-      ctx.shadowBlur = isHovered ? 12 : 6;
-      ctx.shadowOffsetY = isHovered ? 6 : 3;
-    }
     ctx.drawImage(sprite, -drawW / 2, -drawH / 2 + 2, drawW, drawH);
-    ctx.restore();
   } else {
-    // Brief subtle placeholder ellipse while photo decodes on first frame
     ctx.fillStyle = '#d97706';
     ctx.beginPath();
     ctx.ellipse(0, 2, 48, 24, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Rising warm sizzle squiggles
-  ctx.strokeStyle = 'rgba(180, 83, 9, 0.48)';
-  ctx.lineWidth = 1.6;
-  ctx.lineCap = 'round';
-  for (let i = -1; i <= 1; i += 2) {
-    const p = time * 3 + i;
+  // Soft, realistic rising white steam/smoke plumes above the hot fried fish
+  for (let i = 0; i < 9; i++) {
+    const cycle = (time * 0.42 + i / 9) % 1;
+    const fade = Math.sin(cycle * Math.PI) * 0.52;
+    if (fade <= 0.01) continue;
+    const px =
+      (i % 3 - 1) * 26 +
+      Math.sin(time * 1.8 + i * 2.1) * (8 + cycle * 14);
+    const py = -16 - cycle * 76;
+    const r = 14 + cycle * 26;
+    const sg = ctx.createRadialGradient(px, py, 2, px, py, r);
+    sg.addColorStop(0, `rgba(255, 255, 255, ${fade.toFixed(3)})`);
+    sg.addColorStop(0.55, `rgba(246, 246, 244, ${(fade * 0.48).toFixed(3)})`);
+    sg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = sg;
     ctx.beginPath();
-    ctx.moveTo(i * 18, -32);
-    ctx.quadraticCurveTo(i * 18 + Math.sin(p) * 4, -40, i * 18 - Math.sin(p) * 3, -47);
-    ctx.stroke();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   ctx.restore();
@@ -4584,7 +4645,7 @@ export interface SandGrain {
   size: number;
   settled: boolean;
   tone: number;
-  zone: 'room1' | 'hallway' | 'room2' | 'hallway2' | 'room3' | 'hallway3' | 'room4';
+  zone: 'room1' | 'hallway' | 'room2' | 'hallway2' | 'room3' | 'hallway3' | 'room4' | 'hallway4' | 'room5';
 }
 
 export function drawCatSandGrains(

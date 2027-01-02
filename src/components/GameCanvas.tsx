@@ -9,6 +9,7 @@ import {
   createLevel2Tiles,
   createLevel3Tiles,
   createLevel4Tiles,
+  createLevel5Tiles,
   DragZone,
   ensureRoom2Tiles,
   findSnapCandidate,
@@ -23,6 +24,23 @@ import {
   WORLD_CONFIG,
 } from '../engine/wordLogic';
 import { SketchButton, SketchFrame, SketchScrollArea } from './SketchUI';
+import {
+  CRAYON_COLORS,
+  createInitialLevel4State,
+  drawLevel4CrayonLayer,
+  drawLevel4FloorEffects,
+  drawLevel4ForegroundEffects,
+  drawLevel4ScreenOverlays,
+  drawOtDirectedFireBreath,
+  drawTileTemporaryFlames,
+  getGroupBounds,
+  getHiddenLevel4TileIds,
+  isShatterHit,
+  Level4RuntimeState,
+  preloadLevel4Sprites,
+  spawnShatterShards,
+  stepLevel4State,
+} from '../utils/level4Effects';
 import {
   ALL_DISCOVERABLE_WORDS,
   DragState,
@@ -112,6 +130,7 @@ const VIEW_H = 640;
 const ROOM2_CAMERA_Y = 704;
 const ROOM3_CAMERA_Y = 1408;
 const ROOM4_CAMERA_Y = 2112;
+const ROOM5_CAMERA_Y = 2816;
 
 const TAC_DIALOGUE_LINES = [
   '*úm ba la xì bùa~ **chiệu hồi tác dả**~!*',
@@ -271,6 +290,8 @@ function getInitialCameraForRoomAndTiles(
     const enter2End = cfg.room3Top;
     const enter3Start = cfg.room3Bottom - 70;
     const enter3End = cfg.room4Top;
+    const enter4Start = cfg.room4Bottom - 70;
+    const enter4End = cfg.room5Top;
     let camY = 0;
     if (ty <= enter1Start) camY = 0;
     else if (ty < enter1End) {
@@ -285,8 +306,14 @@ function getInitialCameraForRoomAndTiles(
       camY =
         ROOM3_CAMERA_Y +
         ((ty - enter3Start) / (enter3End - enter3Start)) * (ROOM4_CAMERA_Y - ROOM3_CAMERA_Y);
-    } else {
+    } else if (ty <= enter4Start) {
       camY = ROOM4_CAMERA_Y;
+    } else if (ty < enter4End) {
+      camY =
+        ROOM4_CAMERA_Y +
+        ((ty - enter4Start) / (enter4End - enter4Start)) * (ROOM5_CAMERA_Y - ROOM4_CAMERA_Y);
+    } else {
+      camY = ROOM5_CAMERA_Y;
     }
     return Math.max(minRoomCamY, camY);
   }
@@ -395,6 +422,8 @@ const SAND_ZONE_LIST: DragZone[] = [
   'room3',
   'hallway3',
   'room4',
+  'hallway4',
+  'room5',
 ];
 
 const SAND_ZONE_INDEX: Record<DragZone, number> = {
@@ -405,6 +434,8 @@ const SAND_ZONE_INDEX: Record<DragZone, number> = {
   room3: 4,
   hallway3: 5,
   room4: 6,
+  hallway4: 7,
+  room5: 8,
 };
 
 function getParticleRoomBounds(
@@ -435,6 +466,14 @@ function getParticleRoomBounds(
       floorY: cfg.room4Top - 2,
     };
   }
+  if (zone === 'hallway4') {
+    return {
+      minX: cfg.passageLeft + 2,
+      maxX: cfg.passageRight - 2,
+      minY: cfg.room4Bottom - 16,
+      floorY: cfg.room5Top - 2,
+    };
+  }
   const top =
     zone === 'room1'
       ? cfg.room1Top
@@ -442,7 +481,9 @@ function getParticleRoomBounds(
         ? cfg.room2Top
         : zone === 'room3'
           ? cfg.room3Top
-          : cfg.room4Top;
+          : zone === 'room4'
+            ? cfg.room4Top
+            : cfg.room5Top;
   const bottom =
     zone === 'room1'
       ? cfg.room1Bottom
@@ -450,7 +491,9 @@ function getParticleRoomBounds(
         ? cfg.room2Bottom
         : zone === 'room3'
           ? cfg.room3Bottom
-          : cfg.room4Bottom;
+          : zone === 'room4'
+            ? cfg.room4Bottom
+            : cfg.room5Bottom;
   return {
     minX: cfg.roomLeft + 2,
     maxX: cfg.roomRight - 2,
@@ -577,6 +620,7 @@ interface GameCanvasProps {
   onResetRoomAchievements: (room: 1 | 2 | 3 | 4) => void;
   onDiscoverWords: (words: string[]) => void;
   onRoomChange?: (room: 1 | 2 | 3 | 4) => void;
+  onTiBillionChange?: (active: boolean) => void;
   onMarkDictionaryWordShown?: (word: string) => void;
   onOpenAchievements?: () => void;
   saveTriggerRef: React.MutableRefObject<(() => void) | null>;
@@ -608,6 +652,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onResetRoomAchievements,
   onDiscoverWords,
   onRoomChange,
+  onTiBillionChange,
   onMarkDictionaryWordShown,
   onOpenAchievements,
   saveTriggerRef,
@@ -633,6 +678,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const camFeBlurRef = useRef<SVGFEGaussianBlurElement | null>(null);
   const camBlurStateRef = useRef({ vx: 0, vy: 0, blur: 0, active: false });
   const tileVelRef = useRef<Map<string, { vx: number; vy: number; blur: number }>>(new Map());
+  const level4Ref = useRef<Level4RuntimeState>(createInitialLevel4State());
+  const wordGroupsCacheRef = useRef<{ sig: string; groups: ReturnType<typeof computeWordGroups> } | null>(null);
+  const itHiddenIdsCacheRef = useRef<{ src: Level4RuntimeState['itFallTileMeta'] | null; set: Set<string> }>({
+    src: null,
+    set: new Set<string>(),
+  });
+  const emptyStringSetRef = useRef<Set<string>>(new Set<string>());
+  const resizeCheckTickRef = useRef(0);
+  const cursorWorldRef = useRef<{ x: number; y: number }>({ x: 480, y: 2440 });
+  const onTiBillionChangeRef = useRef(onTiBillionChange);
+  onTiBillionChangeRef.current = onTiBillionChange;
   const prefersReducedMotion = Boolean(useReducedMotion());
   const prefersReducedMotionRef = useRef(prefersReducedMotion);
   prefersReducedMotionRef.current = prefersReducedMotion;
@@ -1383,7 +1439,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (s.currentRoom === 1) return z === 'room1' || (!s.lockedDoor1 && z === 'hallway');
     if (s.currentRoom === 2) return z === 'room2' || z === 'hallway' || (!s.lockedDoor2 && z === 'hallway2');
     if (s.currentRoom === 3) return z === 'room3' || z === 'hallway2' || (!s.lockedDoor3 && z === 'hallway3');
-    return z === 'room4' || z === 'hallway3';
+    return z === 'room4' || z === 'hallway3' || z === 'hallway4' || z === 'room5';
   }, []);
 
   const setHcSplitMode = useCallback((next: boolean) => {
@@ -1747,6 +1803,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.taHintAnim = 0;
       }
       resetEasterEggEffects(s, groups, room, room >= 3, false, true);
+      if (room === 4) {
+        level4Ref.current = createInitialLevel4State();
+        soundFX.setImSilence(false);
+        soundFX.stopLoveMomentMusic();
+        soundFX.stopFireBreathSound();
+        onTiBillionChangeRef.current?.(false);
+      }
 
       s.elapsedGameTime = 0;
       s.historyTimer = 0;
@@ -1839,6 +1902,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (startRequest.mode === 'continue' && saved.savedState) {
       initialTiles = ensureRoom2Tiles(hydrateTiles(saved.savedState));
       initialRoom = saved.savedState.currentRoom;
+    } else if (startRequest.mode === 'level5') {
+      initialTiles = createLevel5Tiles();
+      initialRoom = 4;
     } else if (startRequest.mode === 'level4') {
       initialTiles = createLevel4Tiles();
       initialRoom = 4;
@@ -1860,19 +1926,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       (startRequest.mode === 'level2' ||
         startRequest.mode === 'level3' ||
         startRequest.mode === 'level4' ||
+        startRequest.mode === 'level5' ||
         Boolean(saved.hasSteeredTa));
 
     s.tiles = initialTiles;
     s.drag = null;
     s.activePointerId = null;
     s.dragZone =
-      initialRoom === 4
-        ? 'room4'
-        : initialRoom === 3
-          ? 'room3'
-          : initialRoom === 2
-            ? 'room2'
-            : 'room1';
+      startRequest.mode === 'level5'
+        ? 'room5'
+        : initialRoom === 4
+          ? 'room4'
+          : initialRoom === 3
+            ? 'room3'
+            : initialRoom === 2
+              ? 'room2'
+              : 'room1';
     s.hoveredTileId = null;
     s.floorSteering = false;
     s.steerClientX = 0;
@@ -1903,6 +1972,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const initSeenAc =
       startRequest.mode === 'continue' ? Boolean(saved.savedState?.hasSeenAc) : false;
     resetEasterEggEffects(s, groups, initialRoom, initCompletedTac, initSeenAc);
+    if (startRequest.mode === 'level5') {
+      level4Ref.current = {
+        ...createInitialLevel4State(),
+        inRoom5: true,
+        reachedLevel5: true,
+        lockedDoor4: true,
+      };
+      showBanner('màn 5');
+    } else {
+      level4Ref.current = createInitialLevel4State();
+    }
 
     s.elapsedGameTime = 0;
     s.historyTimer = 0;
@@ -2125,6 +2205,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     let lastRenderAt = 0;
+    let pausedSince: number | null = null;
     const step = (now: number) => {
       if (isActiveRef.current) {
         inactiveSince = null;
@@ -2136,6 +2217,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           animId = requestAnimationFrame(step);
           return;
         }
+      }
+
+      if (isPausedRef.current) {
+        if (pausedSince === null) pausedSince = now;
+        if (now - pausedSince > 500 && lastRenderAt > 0 && now - lastRenderAt < 220) {
+          lastTime = now;
+          animId = requestAnimationFrame(step);
+          return;
+        }
+      } else {
+        pausedSince = null;
       }
 
       const minFrameMs = isMobilePerformanceMode() ? 22 : 15;
@@ -2336,7 +2428,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       syncVirtualCursorRef.current?.();
 
-      const groups = computeWordGroups(s.tiles, cfg, s.drag?.tileId);
+      const dragIdKey = s.drag?.tileId ?? '';
+      let groupSig = `${dragIdKey}|${s.tiles.length}`;
+      for (let ti = 0; ti < s.tiles.length; ti++) {
+        const t = s.tiles[ti];
+        groupSig += `;${t.id}:${t.char}:${t.x | 0}:${t.y | 0}`;
+      }
+      let groups: ReturnType<typeof computeWordGroups>;
+      const cachedGroups = wordGroupsCacheRef.current;
+      if (cachedGroups && cachedGroups.sig === groupSig) {
+        groups = cachedGroups.groups;
+      } else {
+        groups = computeWordGroups(s.tiles, cfg, s.drag?.tileId);
+        wordGroupsCacheRef.current = { sig: groupSig, groups };
+      }
       const playerGroup = groups.find((g) => g.isFirstPerson);
       const nonTaFirstPerson = groups.find((g) => g.isFirstPerson && !g.isTa) ?? null;
       const quaGroups = groups.filter((g) => g.isQua);
@@ -2451,11 +2556,210 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           }
         }
 
+        // Level 4 runtime triggers & continuous updates (only active inside Room 4)
+        const l4 = level4Ref.current;
+        if (s.currentRoom === 4 && !l4.inRoom5) {
+          preloadLevel4Sprites();
+          stepLevel4State(l4, groups, s.tiles, dt, cfg, cursorWorldRef.current);
+          if (l4.otBreathingFire) soundFX.startFireBreathSound();
+          else soundFX.stopFireBreathSound();
+        } else if (l4.otBreathingFire) {
+          l4.otBreathingFire = false;
+          soundFX.stopFireBreathSound();
+        }
+
+        // im: silence audio while formed (or show prompt if already muted)
+        const imG = groups.find((g) => g.isIm);
+        if (imG) {
+          if (!l4.imActive) {
+            l4.imActive = true;
+            if (soundFX.isSoundActive()) {
+              l4.imWarnedMuted = false;
+              soundFX.setImSilence(true);
+            } else {
+              l4.imWarnedMuted = true;
+            }
+          }
+        } else if (l4.imActive) {
+          l4.imActive = false;
+          l4.imWarnedMuted = false;
+          soundFX.setImSilence(false);
+        }
+
+        // ít: keep "ít" + 1-2 extra Room 4 letters intact while the rest fall STRAIGHT down with motion blur
+        const itG = groups.find((g) => g.isIt);
+        if (itG) {
+          if (!l4.itFallingActive) {
+            l4.itFallingActive = true;
+            l4.itFallingAge = 0;
+            const keptIds = new Set(itG.tiles.map((t) => t.id));
+            // Spare 2 random non-tone Room 4 base letters (plus any tone mark stacked right above them)
+            const candidateBases = s.tiles.filter(
+              (tile) =>
+                !keptIds.has(tile.id) &&
+                !isToneChar(tile.char) &&
+                getTileDragZone(tile.y, cfg, tile.char) === 'room4'
+            );
+            const spareCount = Math.min(2, candidateBases.length);
+            for (let si = 0; si < spareCount; si++) {
+              const pickIdx = Math.floor(Math.random() * candidateBases.length);
+              const spared = candidateBases.splice(pickIdx, 1)[0];
+              if (!spared) continue;
+              keptIds.add(spared.id);
+              for (const tone of s.tiles) {
+                if (
+                  isToneChar(tone.char) &&
+                  !keptIds.has(tone.id) &&
+                  Math.abs(tone.x - spared.x) <= 8 &&
+                  Math.abs(spared.y - TONE_STACK_OFFSET_Y - tone.y) <= 10
+                ) {
+                  keptIds.add(tone.id);
+                }
+              }
+            }
+            l4.itTileIds = Array.from(keptIds);
+            const meta: Record<string, { delay: number; side: number; spin: number }> = {};
+            const bodies: Level4RuntimeState['itFallBodies'] = {};
+            let idx = 0;
+            for (const tile of s.tiles) {
+              if (keptIds.has(tile.id)) continue;
+              if (getTileDragZone(tile.y, cfg, tile.char) !== 'room4') continue;
+              const delay = (idx % 6) * 0.04 + Math.random() * 0.06;
+              meta[tile.id] = {
+                delay,
+                side: 0,
+                spin: 0,
+              };
+              bodies[tile.id] = {
+                ox: 0,
+                oy: 0,
+                vx: (Math.random() - 0.5) * 44,
+                vy: 0,
+                rot: 0,
+                vRot: (Math.random() - 0.5) * 0.5,
+                delay,
+                started: false,
+                settled: false,
+              };
+              idx++;
+            }
+            l4.itFallTileMeta = meta;
+            l4.itFallBodies = bodies;
+          }
+        } else if (l4.itFallingActive) {
+          l4.itFallingActive = false;
+          l4.itTileIds = [];
+          l4.itFallTileMeta = {};
+          l4.itFallBodies = {};
+        }
+
+        // mổ: trigger flying bird that pecks once per formation
+        const moHoiG = groups.find((g) => g.isMoHoi);
+        const moHoiId = moHoiG?.id ?? null;
+        if (moHoiG && l4.lastSeenIds['moHoi'] !== moHoiId) {
+          const b = getGroupBounds(moHoiG, cfg);
+          l4.moBirdActive = true;
+          l4.moBirdAge = 0;
+          l4.moBirdPecked = false;
+          l4.moBirdTargetX = b.cx;
+          l4.moBirdTargetY = b.cy;
+        }
+        if (l4.moBirdActive && !l4.moBirdPecked && l4.moBirdAge >= 0.92) {
+          l4.moBirdPecked = true;
+          soundFX.playBirdPeck();
+        }
+        l4.lastSeenIds['moHoi'] = moHoiId;
+
+        // ối: startled upward jump + pop sound
+        const oiSacG = groups.find((g) => g.isOiSac);
+        const oiSacId = oiSacG?.id ?? null;
+        if (oiSacG && l4.lastSeenIds['oiSac'] !== oiSacId) {
+          l4.oiJumpAge = 0;
+          l4.oiJumpGroupId = oiSacId;
+          soundFX.playOiStartle();
+          for (const t of oiSacG.tiles) {
+            t.z = Math.max(t.z, 34);
+          }
+        }
+        l4.lastSeenIds['oiSac'] = oiSacId;
+
+        // tỉ: override counter to 1 000 000 000 while formed
+        const hasTiHoi = groups.some((g) => g.isTiHoi);
+        if (hasTiHoi !== l4.tiHoiActive) {
+          l4.tiHoiActive = hasTiHoi;
+          onTiBillionChangeRef.current?.(hasTiHoi);
+        }
+
+        // tim: start/stop LOVE MOMENT music loop
+        const hasTim = groups.some((g) => g.isTim);
+        if (hasTim !== l4.timActive) {
+          l4.timActive = hasTim;
+          if (hasTim) soundFX.startLoveMomentMusic();
+          else soundFX.stopLoveMomentMusic();
+        }
+
+        // tít: electronic beep-beep every ~1.2s while formed
+        if (groups.some((g) => g.isTit)) {
+          l4.titBeepTimer -= dt;
+          if (l4.titBeepTimer <= 0) {
+            l4.titBeepTimer = 1.25;
+            soundFX.playTitElectronicBeep();
+          }
+        } else {
+          l4.titBeepTimer = 0;
+        }
+
+        // tô: activate wax crayon drawing mode
+        const hasToHat = groups.some((g) => g.isToHat);
+        if (hasToHat && !l4.crayonActive) {
+          l4.crayonColorIdx = (l4.crayonColorIdx + 1) % CRAYON_COLORS.length;
+        }
+        l4.crayonActive = hasToHat;
+
+        // tơi: shatter into pieces on formation; click shards to reassemble
+        const toiHornG = groups.find((g) => g.isToiHorn);
+        const toiHornId = toiHornG?.id ?? null;
+        if (toiHornG && l4.lastSeenIds['toiHorn'] !== toiHornId) {
+          spawnShatterShards(l4, toiHornG, cfg);
+          soundFX.playShatter();
+        } else if (!toiHornG && l4.shatterActive) {
+          l4.shatterActive = false;
+          l4.shatterShards = [];
+          l4.shatterFibers = [];
+        }
+        l4.lastSeenIds['toiHorn'] = toiHornId;
+
+        // tởm: play squelch sound on formation
+        const tomHoiG = groups.find((g) => g.isTomHornHoi);
+        const tomHoiId = tomHoiG?.id ?? null;
+        if (tomHoiG && l4.lastSeenIds['tomHoi'] !== tomHoiId) {
+          soundFX.playDisgust();
+        }
+        l4.lastSeenIds['tomHoi'] = tomHoiId;
+
+        // mốt / tố reset timers when newly formed
+        const motG = groups.find((g) => g.isMot);
+        if (motG && l4.lastMotGroupId !== motG.id) {
+          l4.lastMotGroupId = motG.id;
+          l4.motIndex = 0;
+          l4.motTimer = 0;
+        } else if (!motG) {
+          l4.lastMotGroupId = null;
+        }
+        const toCourtG = groups.find((g) => g.isToHatSac);
+        if (toCourtG && l4.lastToCourtGroupId !== toCourtG.id) {
+          l4.lastToCourtGroupId = toCourtG.id;
+          l4.toCourtIndex = 0;
+          l4.toCourtTimer = 0;
+        } else if (!toCourtG) {
+          l4.lastToCourtGroupId = null;
+        }
+
         const currentDictGroups = groups.filter((g) => g.isWord && WORD_DICTIONARY[g.text]);
         const shownDictSet = new Set(savedProgressRef.current.shownDictionaryWords ?? []);
         const newlyFormedDictWords: string[] = [];
         for (const g of currentDictGroups) {
-          if (g.text === 'ta' && shownDictSet.has('ta')) continue;
+          if (shownDictSet.has(g.text)) continue;
           if (!s.lastDictGroupIds.has(g.id) && !newlyFormedDictWords.includes(g.text)) {
             newlyFormedDictWords.push(g.text);
           }
@@ -2470,9 +2774,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 ? newlyDiscovered
                 : newlyFormedDictWords;
           for (const w of wordsToShow) {
-            if (WORD_DICTIONARY[w]) {
-              // "ta" only notifies once on first entry; never spam when reformed
-              showDictionaryToast(w, w !== 'ta');
+            if (WORD_DICTIONARY[w] && !shownDictSet.has(w)) {
+              // Never show dictionary popup again for words that are already unlocked/shown
+              showDictionaryToast(w, false);
             }
           }
         }
@@ -3095,9 +3399,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       );
       s.room1GateQHintAnim +=
         ((showRoom1GateQHint ? 1 : 0) - s.room1GateQHintAnim) * (1 - Math.exp(-10 * dt));
-      const door1TargetOpen = !s.lockedDoor1 && (hasRoom1Qua || anyInDoorway1);
-      const door2TargetOpen = !s.lockedDoor2 && (s.hasCompletedTac || anyInDoorway2);
-      const door3TargetOpen = !s.lockedDoor3 && (hasRoom3Qua || anyInDoorway3);
+      const l4Door = level4Ref.current;
+      const anyInDoorway4 = s.tiles.some(
+        (t) =>
+          !isToneChar(t.char) &&
+          t.x + cfg.tileSize > cfg.passageLeft &&
+          t.x < cfg.passageRight &&
+          t.y + getTileTotalHeight(t.char, cfg) > cfg.room4Bottom + 2 &&
+          t.y < cfg.room4Bottom + 14
+      );
+      const hasOpenWord = groups.some((g) => g.isMoHornHoi || g.isToiHornSac);
+      const door1TargetOpen = !s.lockedDoor1 && (hasRoom1Qua || hasOpenWord || anyInDoorway1);
+      const door2TargetOpen = !s.lockedDoor2 && (s.hasCompletedTac || hasOpenWord || anyInDoorway2);
+      const door3TargetOpen = !s.lockedDoor3 && (hasRoom3Qua || hasOpenWord || anyInDoorway3);
+      const door4TargetOpen = !l4Door.lockedDoor4 && (hasOpenWord || anyInDoorway4);
       if (!isRewindingMotion) {
         if (door1TargetOpen !== s.hadDoor1Open) {
           soundFX.playDoorSlide(door1TargetOpen);
@@ -3115,6 +3430,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           soundFX.playDoorSlide(door3TargetOpen);
           s.hadDoor3Open = door3TargetOpen;
         }
+        if (door4TargetOpen !== l4Door.hadDoor4Open) {
+          soundFX.playDoorSlide(door4TargetOpen);
+          l4Door.hadDoor4Open = door4TargetOpen;
+        }
       }
 
       const animLerp = 1 - Math.exp(-10 * dt);
@@ -3122,6 +3441,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       s.room1ExitAnim += ((room1ExitTargetOpen ? 1 : 0) - s.room1ExitAnim) * (1 - Math.exp(-7 * dt));
       s.passage2Anim += ((door2TargetOpen ? 1 : 0) - s.passage2Anim) * (1 - Math.exp(-7 * dt));
       s.passage3Anim += ((door3TargetOpen ? 1 : 0) - s.passage3Anim) * (1 - Math.exp(-7 * dt));
+      l4Door.door4Anim += ((door4TargetOpen ? 1 : 0) - l4Door.door4Anim) * (1 - Math.exp(-7 * dt));
 
       if (s.tacCutscene) {
         s.tacCutscene.dimAnim = Math.min(1, s.tacCutscene.dimAnim + dt * 4.5);
@@ -3893,6 +4213,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             !s.lockedDoor2 && ((s.hasCompletedTac && s.passage2Anim > 0.7) || anyInDoorway2);
           const door3Passable =
             !s.lockedDoor3 && ((hasRoom3Qua && s.passage3Anim > 0.7) || anyInDoorway3);
+          const door4Passable =
+            !l4Door.lockedDoor4 && ((hasOpenWord && l4Door.door4Anim > 0.7) || anyInDoorway4);
 
           const baseActive = activePlayerTiles.filter((t) => !isToneChar(t.char));
 
@@ -3908,7 +4230,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             if (nx < cfg.roomLeft + 10 || nMaxX > cfg.roomRight - 10) return false;
 
             // Stacked tone mark (`´`) floats above its host vowel inside the 2.5D top wall face;
-            // let its host vowel enforce room/corridor Y transitions so "tớ" never snags near Room 2/3/4 top walls.
+            // let its host vowel enforce room/corridor Y transitions so "tớ" never snags near Room 2/3/4/5 top walls.
             const host = isToneChar(t.char)
               ? baseActive.find(
                   (v) =>
@@ -3918,13 +4240,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 )
               : undefined;
             if (host) {
-              if (ny < cfg.room1Top - TONE_STACK_OFFSET_Y + 4 || nMaxY > cfg.room4Bottom - 8) {
+              if (ny < cfg.room1Top - TONE_STACK_OFFSET_Y + 4 || nMaxY > cfg.room5Bottom - 8) {
                 return false;
               }
               continue;
             }
 
-            if (ny < cfg.room1Top + 6 || nMaxY > cfg.room4Bottom - 8) return false;
+            if (ny < cfg.room1Top + 6 || nMaxY > cfg.room5Bottom - 8) return false;
 
             // Hallway 1 (Room 1 <-> Room 2)
             const inCorridor1 = nMaxY > cfg.room1Bottom && ny < cfg.room2Top;
@@ -3968,6 +4290,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 }
               }
             }
+
+            // Hallway 4 (Room 4 <-> Room 5)
+            const inCorridor4 = nMaxY > cfg.room4Bottom && ny < cfg.room5Top;
+            if (inCorridor4) {
+              if (nx < cfg.passageLeft + 4 || nMaxX > cfg.passageRight - 4) return false;
+              if (!door4Passable) {
+                if (t.y >= cfg.room4Bottom + 12) {
+                  if (ny < cfg.room4Bottom + 16) return false;
+                } else {
+                  return false;
+                }
+              }
+            }
           }
 
           return true;
@@ -3983,6 +4318,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             !s.lockedDoor2 && ((s.hasCompletedTac && s.passage2Anim > 0.7) || anyInDoorway2);
           const door3Passable =
             !s.lockedDoor3 && ((hasRoom3Qua && s.passage3Anim > 0.7) || anyInDoorway3);
+          const door4Passable =
+            !l4Door.lockedDoor4 && ((hasOpenWord && l4Door.door4Anim > 0.7) || anyInDoorway4);
           const baseActive = activePlayerTiles.filter((t) => !isToneChar(t.char));
 
           let viol = 0;
@@ -4009,17 +4346,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             if (host) {
               const minTY = cfg.room1Top - TONE_STACK_OFFSET_Y + 4;
               if (ny < minTY) viol += minTY - ny;
-              if (nMaxY > cfg.room4Bottom - 8) viol += nMaxY - (cfg.room4Bottom - 8);
+              if (nMaxY > cfg.room5Bottom - 8) viol += nMaxY - (cfg.room5Bottom - 8);
               continue;
             }
 
             if (ny < cfg.room1Top + 6) viol += cfg.room1Top + 6 - ny;
-            if (nMaxY > cfg.room4Bottom - 8) viol += nMaxY - (cfg.room4Bottom - 8);
+            if (nMaxY > cfg.room5Bottom - 8) viol += nMaxY - (cfg.room5Bottom - 8);
 
             const corridors = [
               { top: cfg.room1Bottom, bot: cfg.room2Top, open: door1Passable },
               { top: cfg.room2Bottom, bot: cfg.room3Top, open: door2Passable },
               { top: cfg.room3Bottom, bot: cfg.room4Top, open: door3Passable },
+              { top: cfg.room4Bottom, bot: cfg.room5Top, open: door4Passable },
             ];
             for (const c of corridors) {
               if (nMaxY > c.top && ny < c.bot) {
@@ -4331,7 +4669,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
           const playerInHallwayGlobal = playerTiles.some((t) => {
             const z = tileZones.get(t.id) ?? 'room1';
-            return z === 'hallway' || z === 'hallway2' || z === 'hallway3';
+            return z === 'hallway' || z === 'hallway2' || z === 'hallway3' || z === 'hallway4';
           });
           const peeledObsIds = new Set<string>();
           const peeledThisSubstepIds = new Set<string>();
@@ -5836,26 +6174,43 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             const frac = (ty - enter3Start) / (enter3End - enter3Start);
             targetCamY = ROOM3_CAMERA_Y + frac * (ROOM4_CAMERA_Y - ROOM3_CAMERA_Y);
           } else {
-            targetCamY = ROOM4_CAMERA_Y;
-            if (s.currentRoom !== 4) {
-              s.currentRoom = 4;
-              setCurrentRoomState(4);
-              onRoomChangeRef.current?.(4);
-              s.lockedDoor1 = true;
-              s.lockedDoor2 = true;
-              if (!s.lockedDoor3) {
-                s.lockedDoor3 = true;
-                soundFX.playDoorLock();
+            const enter4Start = cfg.room4Bottom - 70;
+            const enter4End = cfg.room5Top;
+            if (ty <= enter4Start && !l4Door.lockedDoor4) {
+              targetCamY = ROOM4_CAMERA_Y;
+              if (s.currentRoom !== 4) {
+                s.currentRoom = 4;
+                setCurrentRoomState(4);
+                onRoomChangeRef.current?.(4);
+                s.lockedDoor1 = true;
+                s.lockedDoor2 = true;
+                if (!s.lockedDoor3) {
+                  s.lockedDoor3 = true;
+                  soundFX.playDoorLock();
+                }
+                showBanner('màn 4');
+                soundFX.playWin();
+                onSaveProgressRef.current({
+                  currentRoom: 4,
+                  tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
+                  hasSteeredTa: s.hasSteeredTa,
+                  hasCompletedTac: s.hasCompletedTac,
+                  hasSeenAc: s.hasSeenAc,
+                });
               }
-              showBanner('màn 4');
-              soundFX.playWin();
-              onSaveProgressRef.current({
-                currentRoom: 4,
-                tiles: s.tiles.map((t) => ({ ...t, trail: [] })),
-                hasSteeredTa: s.hasSteeredTa,
-                hasCompletedTac: s.hasCompletedTac,
-                hasSeenAc: s.hasSeenAc,
-              });
+            } else if (ty < enter4End && !l4Door.lockedDoor4) {
+              const frac = (ty - enter4Start) / (enter4End - enter4Start);
+              targetCamY = ROOM4_CAMERA_Y + frac * (ROOM5_CAMERA_Y - ROOM4_CAMERA_Y);
+            } else {
+              targetCamY = ROOM5_CAMERA_Y;
+              if (!l4Door.inRoom5) {
+                l4Door.inRoom5 = true;
+                l4Door.reachedLevel5 = true;
+                l4Door.lockedDoor4 = true;
+                soundFX.playDoorLock();
+                showBanner('màn 5');
+                soundFX.playRoomEnter();
+              }
             }
           }
         }
@@ -6000,7 +6355,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         tv.blur += (rawTileBlur - tv.blur) * tileBlurLerp;
       }
 
-      if (parentEl) {
+      if (parentEl && (resizeCheckTickRef.current++ & 15) === 0) {
         const expW = Math.max(1, Math.floor(parentEl.clientWidth * s.dpr));
         const expH = Math.max(1, Math.floor(parentEl.clientHeight * s.dpr));
         if (Math.abs(expW - canvas.width) > 1 || Math.abs(expH - canvas.height) > 1) {
@@ -6033,6 +6388,26 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       });
       if (s.otRedAnim > 0.015 && s.otFireTiles.length > 0) {
         drawOtFloorAndWallScorch(ctx, s.otFireTiles, cfg, s.otRedAnim, timeSec);
+      }
+      const l4Draw = level4Ref.current;
+      const inActiveRoom4 = s.currentRoom === 4 && !l4Draw.inRoom5;
+      let hiddenItTileIds = emptyStringSetRef.current;
+      if (inActiveRoom4 && l4Draw.itFallingActive) {
+        const itCache = itHiddenIdsCacheRef.current;
+        if (itCache.src !== l4Draw.itFallTileMeta) {
+          itCache.src = l4Draw.itFallTileMeta;
+          itCache.set = new Set(Object.keys(l4Draw.itFallTileMeta));
+        }
+        hiddenItTileIds = itCache.set;
+      }
+      const visibleL4Groups =
+        inActiveRoom4 && hiddenItTileIds.size > 0
+          ? groups.filter((g) => !g.tiles.some((t) => hiddenItTileIds.has(t.id)))
+          : groups;
+
+      if (inActiveRoom4) {
+        drawLevel4CrayonLayer(ctx, l4Draw, cfg);
+        drawLevel4FloorEffects(ctx, visibleL4Groups, l4Draw, cfg, timeSec);
       }
       drawMoveRipples(ctx, s.ripples);
 
@@ -6070,7 +6445,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.lockedDoor2,
         s.passage3Anim,
         s.lockedDoor3,
-        s.room1ExitAnim
+        s.room1ExitAnim,
+        l4Draw.door4Anim,
+        l4Draw.lockedDoor4
       );
 
       const viewTop = s.cameraY - 160;
@@ -6078,7 +6455,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const isTileVisible = (t: LetterTile) =>
         t.vy - t.z + cfg.tileSize + cfg.tileDepth >= viewTop && t.vy - t.z - 50 <= viewBot;
 
-      for (const g of groups) {
+      const playerTileIds = new Set(playerGroup ? playerGroup.tiles.map((t) => t.id) : []);
+      const quaTileIds = new Set(quaGroups.flatMap((g) => g.tiles.map((t) => t.id)));
+      const atTileIds = new Set(s.atCardTiles.map((t) => t.id));
+      const caTileIds = new Set(s.caTiles.map((t) => t.id));
+      const caSacTileIds = new Set(s.caSacTiles.map((t) => t.id));
+      const hiddenL4TileIds = inActiveRoom4
+        ? getHiddenLevel4TileIds(visibleL4Groups)
+        : emptyStringSetRef.current;
+
+      for (const g of visibleL4Groups) {
+        if (g.tiles.some((t) => hiddenL4TileIds.has(t.id))) continue;
         if (g.tiles.some(isTileVisible)) {
           drawWordAuraAndGlow(ctx, g, cfg, timeSec);
         }
@@ -6088,12 +6475,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const dragTile = s.tiles.find((t) => t.id === s.drag?.tileId);
         drawSnapPreview(ctx, s.drag, cfg, dragTile?.char ?? 'a');
       }
-
-      const playerTileIds = new Set(playerGroup ? playerGroup.tiles.map((t) => t.id) : []);
-      const quaTileIds = new Set(quaGroups.flatMap((g) => g.tiles.map((t) => t.id)));
-      const atTileIds = new Set(s.atCardTiles.map((t) => t.id));
-      const caTileIds = new Set(s.caTiles.map((t) => t.id));
-      const caSacTileIds = new Set(s.caSacTiles.map((t) => t.id));
 
       // Pair each attached tone mark (`´`) with its underlying vowel so it docks seamlessly
       const attachedToneVowelSeed = new Map<string, number>();
@@ -6326,6 +6707,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           : s.utScaleTileIds.has(tile.id)
             ? s.utScalePivot
             : null;
+        const l4Shadow = level4Ref.current;
+        const hideShadowForShatter =
+          l4Shadow.shatterActive &&
+          groups.some((g) => g.isToiHorn && g.id === l4Shadow.shatterGroupId && g.tiles.some((gt) => gt.id === tile.id));
+        const isItFallingShadow = hiddenItTileIds.has(tile.id);
+        if (hideShadowForShatter || isItFallingShadow || hiddenL4TileIds.has(tile.id)) continue;
+
         const cardFade = atTileIds.has(tile.id)
           ? s.atCardAnim
           : caSacTileIds.has(tile.id)
@@ -6354,6 +6742,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         if (!g.isWord || g.tiles.length < 2) continue;
         if (!g.tiles.some(isTileVisible)) continue;
         if (g.isCaSac && s.caSacAnim > 0.25) {
+          continue;
+        }
+        if (g.tiles.some((t) => hiddenL4TileIds.has(t.id) || hiddenItTileIds.has(t.id))) {
+          continue;
+        }
+        if (level4Ref.current.shatterActive && g.id === level4Ref.current.shatterGroupId) {
           continue;
         }
         const outlineStroke =
@@ -6386,6 +6780,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // Pass 2: all 2.5D tile bodies on top of ground shadows
+      let itBlurPassesUsed = 0;
       for (const tile of sortedTiles) {
         if (!isTileVisible(tile)) continue;
         let tileScorch = 0;
@@ -6464,7 +6859,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           ? s.atCardAnim
           : caSacTileIds.has(tile.id)
             ? s.caSacAnim
-            : 0;
+            : hiddenL4TileIds.has(tile.id)
+              ? 1
+              : 0;
         const isAttachedTone = !isDragging && attachedToneVowelSeed.has(tile.id);
         const { tiltAngle, tiltPivot, droopY, scaleYMultiplier } = getTileAnimMods(tile);
         const tileTv = tileVelRef.current.get(tile.id);
@@ -6474,44 +6871,119 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const tileCenterX = tile.vx + cfg.tileSize / 2;
         const tileCenterY = tile.vy - tile.z + getTileTotalHeight(tile.char, cfg) / 2;
 
-        drawWithDirectionalBlur(
-          ctx,
-          tileCenterX,
-          tileCenterY,
-          tileRelVx,
-          tileRelVy,
-          tileBlur,
-          scale * dpr,
-          (targetCtx) => {
-            draw25DTile(targetCtx, tile, cfg, {
-              isTaCharacter: playerTileIds.has(tile.id),
-              isHovered,
-              isDragging,
-              isReplaceTarget,
-              isInsertTarget,
-              isQuaGlow: !isDragging && quaTileIds.has(tile.id),
-              isAttachedTone,
-              skipShadow: true,
-              glowPhaseSeed: attachedToneVowelSeed.get(tile.id),
-              auRedIntensity,
-              otRedIntensity,
-              uaYellowIntensity,
-              fatProgress,
-              fatOffsetY,
-              scaleMultiplier,
-              scalePivot,
-              tiltAngle,
-              tiltPivot,
-              droopY,
-              scaleYMultiplier,
-              cardFade,
-              scorchIntensity: tileScorch,
-              scorchDirX,
-              scorchDirY,
-              time: timeSec,
-            });
+        const l4Tile = level4Ref.current;
+        const hideForShatter =
+          l4Tile.shatterActive &&
+          groups.some((g) => g.isToiHorn && g.id === l4Tile.shatterGroupId && g.tiles.some((gt) => gt.id === tile.id));
+
+        // Photo-replaced hidden tiles (mít, mố, ổ, ổi, tí, tôm, tốt): hide tile, aura, shadow, flames completely
+        if (hiddenL4TileIds.has(tile.id)) continue;
+
+        // ít: gravity drop + real bouncing off walls/floor/tiles with unmistakable directional motion blur
+        const itMeta = hiddenItTileIds.has(tile.id) ? l4Tile.itFallTileMeta[tile.id] : undefined;
+        const itBody = itMeta ? l4Tile.itFallBodies[tile.id] : undefined;
+        const itOx = itBody?.ox ?? 0;
+        const itOy = itBody?.oy ?? 0;
+        const itRot = itBody?.rot ?? 0;
+        const itVx = itBody?.vx ?? 0;
+        const itVy = itBody?.vy ?? 0;
+        const itSpeed = Math.hypot(itVx, itVy);
+        const itIsMoving = Boolean(itBody && itBody.started && !itBody.settled && itSpeed > 90);
+        const itDropBlur = itIsMoving ? Math.min(28, itSpeed * 0.025) : 0;
+
+        if (!hideForShatter) {
+          const drawTileObj =
+            itMeta && (itOx !== 0 || itOy !== 0)
+              ? {
+                  ...tile,
+                  x: tile.x + itOx,
+                  y: tile.y + itOy,
+                  vx: tile.vx + itOx,
+                  vy: tile.vy + itOy,
+                }
+              : tile;
+          const itPivot = itMeta
+            ? { x: tileCenterX + itOx, y: tileCenterY + itOy }
+            : tiltPivot;
+
+          // Lightweight directional blur streaks behind fast-falling ít tiles (zero full tile redraws)
+          if (itMeta && itIsMoving && itSpeed > 180) {
+            const normX = itVx / itSpeed;
+            const normY = itVy / itSpeed;
+            const trailMax = Math.min(46, itSpeed * 0.038);
+            const tileH = getTileTotalHeight(tile.char, cfg);
+            const isTone = isToneChar(tile.char);
+            const boxW = cfg.tileSize;
+            const boxH = isTone ? Math.max(18, tileH - 4) : tileH - 6;
+            ctx.save();
+            ctx.fillStyle = isTone ? '#f5efe0' : '#fffef8';
+            ctx.strokeStyle = 'rgba(38, 24, 16, 0.4)';
+            ctx.lineWidth = 1.4;
+            for (let gi = 2; gi >= 1; gi--) {
+              const frac = gi / 2;
+              const gx = -normX * trailMax * frac;
+              const gy = -normY * trailMax * frac;
+              ctx.save();
+              ctx.globalAlpha = gi === 2 ? 0.14 : 0.24;
+              ctx.translate(tileCenterX + itOx + gx, tileCenterY + itOy + gy);
+              if (itRot !== 0) ctx.rotate(itRot);
+              ctx.beginPath();
+              ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 7);
+              ctx.fill();
+              ctx.stroke();
+              ctx.restore();
+            }
+            ctx.restore();
           }
-        );
+
+          const allowItFilterBlur = !itMeta || (itIsMoving && itBlurPassesUsed < 10);
+          if (itMeta && itIsMoving && allowItFilterBlur) itBlurPassesUsed++;
+
+          drawWithDirectionalBlur(
+            ctx,
+            tileCenterX + itOx,
+            tileCenterY + itOy,
+            itMeta ? itVx : tileRelVx,
+            itMeta ? itVy : tileRelVy,
+            itMeta ? (allowItFilterBlur ? itDropBlur : 0) : tileBlur,
+            scale * dpr,
+            (targetCtx) => {
+              draw25DTile(targetCtx, drawTileObj, cfg, {
+                isTaCharacter: playerTileIds.has(tile.id),
+                isHovered: itMeta ? false : isHovered,
+                isDragging: itMeta ? false : isDragging,
+                isReplaceTarget: itMeta ? false : isReplaceTarget,
+                isInsertTarget: itMeta ? false : isInsertTarget,
+                isQuaGlow: !itMeta && !isDragging && quaTileIds.has(tile.id),
+                isAttachedTone,
+                skipShadow: true,
+                glowPhaseSeed: attachedToneVowelSeed.get(tile.id),
+                auRedIntensity: itMeta ? 0 : auRedIntensity,
+                otRedIntensity: itMeta ? 0 : otRedIntensity,
+                uaYellowIntensity: itMeta ? 0 : uaYellowIntensity,
+                fatProgress,
+                fatOffsetY,
+                scaleMultiplier,
+                scalePivot,
+                tiltAngle: itMeta ? itRot : tiltAngle,
+                tiltPivot: itPivot,
+                droopY,
+                scaleYMultiplier,
+                cardFade,
+                scorchIntensity: itMeta ? 0 : tileScorch,
+                scorchDirX,
+                scorchDirY,
+                time: timeSec,
+              });
+            }
+          );
+          if (!itMeta) {
+            const burnRem = l4Tile.burningTiles[tile.id] ?? 0;
+            if (burnRem > 0) {
+              drawTileTemporaryFlames(ctx, tile, Math.min(1, burnRem / 1.0), cfg, timeSec);
+            }
+          }
+        }
 
         // Translucent submerged water draft & delicate waterline meniscus where each tile meets the water surface
         if (hasAnyPoolWater(s.waterPools) && !isDragging) {
@@ -6656,6 +7128,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       if (s.caSacAnim > 0.02 && s.caSacTiles.length > 0) {
         drawCaSacFriedFish(ctx, s.caSacTiles, cfg, s.caSacAnim, s.caSacFishHovered, timeSec);
+      }
+
+      // ớt: cursor-directed fire breath stream
+      const otForBreath = groups.find((g) => g.isOt);
+      if (otForBreath && level4Ref.current.otBreathingFire) {
+        drawOtDirectedFireBreath(
+          ctx,
+          otForBreath,
+          cursorWorldRef.current.x,
+          cursorWorldRef.current.y,
+          cfg,
+          timeSec
+        );
       }
 
       if (s.catGrains.length > 0) {
@@ -7006,6 +7491,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         drawSpeechBubble(ctx, uaGroup.tiles, cfg, '🥀', s.uaAnim, timeSec, minBubbleTopY);
       }
 
+      // Level 4 foreground effects, cutouts, translucent speech bubbles, birds, termites, hearts, crayon
+      if (inActiveRoom4) {
+        drawLevel4ForegroundEffects(
+          ctx,
+          visibleL4Groups,
+          l4Draw,
+          cfg,
+          timeSec,
+          cursorWorldRef.current,
+          minBubbleTopY
+        );
+      }
+
       if (s.quatBubbles.length > 0) {
         drawQuatShoutBubbles(
           ctx,
@@ -7192,6 +7690,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       ctx.restore();
       didCtxSave = false;
+
+      // Screen-space Level 4 overlays (tím purple wash, tối dim brightness, ti meme)
+      if (inActiveRoom4) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawLevel4ScreenOverlays(
+          ctx,
+          canvas.width / dpr,
+          canvas.height / dpr,
+          level4Ref.current,
+          timeSec
+        );
+        ctx.restore();
+      }
       } catch (err) {
         if (didCtxSave) {
           try {
@@ -7219,6 +7731,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       window.removeEventListener('pointerup', handleWindowPointerEnd, true);
       window.removeEventListener('pointercancel', handleWindowPointerEnd, true);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      soundFX.setImSilence(false);
+      soundFX.stopLoveMomentMusic();
+      soundFX.stopFireBreathSound();
+      onTiBillionChangeRef.current?.(false);
     };
   }, [showBanner]);
 
@@ -7246,7 +7762,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (s.currentRoom === 3) {
       return zone === 'room3' || zone === 'hallway2' || (!s.lockedDoor3 && zone === 'hallway3');
     }
-    return zone === 'room4' || zone === 'hallway3';
+    if (level4Ref.current.inRoom5) {
+      return zone === 'room5' || zone === 'hallway4';
+    }
+    return zone === 'room4' || zone === 'hallway3' || (!level4Ref.current.lockedDoor4 && zone === 'hallway4');
   };
 
   const isPointInCurrentRoom = (wy: number): boolean => {
@@ -7266,8 +7785,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const maxY = s.lockedDoor3 ? cfg.room3Bottom : cfg.room4Top;
       return wy >= minY && wy <= maxY;
     }
+    if (level4Ref.current.inRoom5) {
+      const minY = level4Ref.current.lockedDoor4 ? cfg.room4Bottom + 10 : cfg.room4Bottom;
+      return wy >= minY && wy <= cfg.room5Bottom;
+    }
     const minY = s.lockedDoor3 ? cfg.room3Bottom + 10 : cfg.room3Bottom;
-    return wy >= minY && wy <= cfg.room4Bottom;
+    const maxY = level4Ref.current.lockedDoor4 ? cfg.room4Bottom : cfg.room5Top;
+    return wy >= minY && wy <= maxY;
   };
 
   const isOverCaSacFish = (wx: number, wy: number): boolean => {
@@ -7552,9 +8076,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const s = stateRef.current;
     const { tiles } = s;
     const { tileSize } = WORLD_CONFIG;
+    const l4Hit = level4Ref.current;
+    const hitGroups = computeWordGroups(tiles, WORLD_CONFIG, null);
+    const hiddenPhotoIds = getHiddenLevel4TileIds(hitGroups);
     const ordered = [...tiles].sort((a, b) => b.vy - a.vy || b.vx - a.vx);
     for (const t of ordered) {
       if (!isZoneInCurrentRoom(getTileDragZone(t.y, WORLD_CONFIG, t.char))) continue;
+      if (l4Hit.itFallingActive && l4Hit.itFallTileMeta[t.id]) continue;
+      if (hiddenPhotoIds.has(t.id)) continue;
       const fat = s.uSacTileIds.has(t.id) ? s.uSacFatAnim : 0;
       const extraW = (tileSize * fat * 0.48) / 2;
       const extraH = (getTileTopHeight(t.char, WORLD_CONFIG) * fat * 0.25) / 2;
@@ -7883,6 +8412,38 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.activePointerType = e.pointerType;
     s.pointerInsideCanvas = true;
     const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
+    cursorWorldRef.current = { x: wx, y: wy };
+
+    // tơi: click shattered shards to reassemble!
+    if (isShatterHit(level4Ref.current, wx, wy)) {
+      level4Ref.current.shatterActive = false;
+      level4Ref.current.shatterShards = [];
+      level4Ref.current.shatterFibers = [];
+      soundFX.playReform();
+      return;
+    }
+
+    // tô: start drawing with wax crayon when clicking floor space while tô is formed
+    if (level4Ref.current.crayonActive) {
+      const hitTile = s.tiles.some(
+        (t) =>
+          wx >= t.x - 4 &&
+          wx <= t.x + WORLD_CONFIG.tileSize + 4 &&
+          wy >= t.y - 4 &&
+          wy <= t.y + getTileTotalHeight(t.char, WORLD_CONFIG) + 4
+      );
+      if (!hitTile) {
+        level4Ref.current.isDrawingCrayon = true;
+        level4Ref.current.crayonStrokes.push({
+          color: CRAYON_COLORS[level4Ref.current.crayonColorIdx % CRAYON_COLORS.length],
+          points: [{ x: wx, y: wy }],
+        });
+        if (level4Ref.current.crayonStrokes.length > 48) {
+          level4Ref.current.crayonStrokes.shift();
+        }
+        return;
+      }
+    }
 
     // Lock all gameplay while "tác" spotlight cutscene is active; only navigate dialogue controls
     if (s.tacCutscene) {
@@ -8027,7 +8588,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         playerGroupCheck.tiles.some((t) => t.id === hit.id) &&
         playerGroupCheck.tiles.some((t) => {
           const z = getTileDragZone(t.y, WORLD_CONFIG, t.char);
-          return z === 'hallway' || z === 'hallway2' || z === 'hallway3';
+          return z === 'hallway' || z === 'hallway2' || z === 'hallway3' || z === 'hallway4';
         })
     );
 
@@ -8154,6 +8715,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
     s.pointerInsideCanvas = true;
     const { wx, wy } = toWorld(e.clientX, e.clientY, e.pointerType);
+    cursorWorldRef.current = { x: wx, y: wy };
+    if (level4Ref.current.isDrawingCrayon && level4Ref.current.crayonStrokes.length > 0) {
+      const stroke = level4Ref.current.crayonStrokes[level4Ref.current.crayonStrokes.length - 1];
+      const last = stroke.points[stroke.points.length - 1];
+      if (!last || Math.hypot(wx - last.x, wy - last.y) >= 4) {
+        stroke.points.push({ x: wx, y: wy });
+      }
+      return;
+    }
 
     if (s.tacCutscene) {
       syncTacCutsceneHover(wx, wy);
@@ -8370,6 +8940,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   finishPointerRef.current = (pointerId) => finishPointerInteraction(pointerId, canvasRef.current);
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    level4Ref.current.isDrawingCrayon = false;
     finishPointerInteraction(e.pointerId, e.currentTarget);
   };
 

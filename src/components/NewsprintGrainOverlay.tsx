@@ -2,8 +2,9 @@ import React, { useMemo } from 'react';
 import { useLineBoilFrame } from '../utils/lineBoil';
 
 const TILE_SIZE = 240;
-const TILE_SEEDS = [0x6a09e667, 0xbb67ae85, 0x3c6ef372] as const;
-let cachedNewsprintTileUrls: string[] | null = null;
+const TILE_SEED = 0x6a09e667;
+const BOIL_OFFSETS = ['0px 0px', '37px -23px', '-19px 41px'] as const;
+let cachedNewsprintTileUrl: string | null = null;
 
 function buildSingleNewsprintTile(initialSeed: number): string {
   const canvas = document.createElement('canvas');
@@ -122,44 +123,35 @@ function buildSingleNewsprintTile(initialSeed: number): string {
   return canvas.toDataURL('image/png');
 }
 
-function buildNewsprintTileDataUrls(): string[] {
-  if (cachedNewsprintTileUrls) return cachedNewsprintTileUrls;
-  if (typeof document === 'undefined') return [];
+function getNewsprintTileDataUrl(): string {
+  if (cachedNewsprintTileUrl) return cachedNewsprintTileUrl;
+  if (typeof document === 'undefined') return '';
 
-  const urls = TILE_SEEDS.map((seed) => buildSingleNewsprintTile(seed)).filter(Boolean);
-  if (urls.length === TILE_SEEDS.length) {
-    cachedNewsprintTileUrls = urls;
-  }
-  return urls;
+  const url = buildSingleNewsprintTile(TILE_SEED);
+  if (url) cachedNewsprintTileUrl = url;
+  return url;
 }
 
 /**
- * Tactile newsprint ("giấy báo") soft paper texture overlay for Normal mode with 3-fps FBF boil.
+ * Tactile newsprint ("giấy báo") soft paper texture overlay for Normal mode.
+ * Uses a single cached seamless tile with subtle offset boil to avoid 3x full-screen GPU layers.
  */
 export const NewsprintGrainOverlay: React.FC = () => {
-  const tileUrls = useMemo(() => buildNewsprintTileDataUrls(), []);
+  const tileUrl = useMemo(() => getNewsprintTileDataUrl(), []);
   const boilFrame = useLineBoilFrame();
 
-  if (tileUrls.length === 0) return null;
-
-  const activeIdx = boilFrame % tileUrls.length;
+  if (!tileUrl) return null;
 
   return (
     <div
       aria-hidden="true"
-      className="newsprint-grain-overlay pointer-events-none fixed inset-0 z-[850]"
-    >
-      {tileUrls.map((url, idx) => (
-        <div
-          key={idx}
-          className="absolute inset-0 bg-repeat"
-          style={{
-            backgroundImage: `url(${url})`,
-            backgroundSize: `${TILE_SIZE}px ${TILE_SIZE}px`,
-            visibility: idx === activeIdx ? 'visible' : 'hidden',
-          }}
-        />
-      ))}
-    </div>
+      className="newsprint-grain-overlay pointer-events-none fixed inset-0 z-[850] bg-repeat"
+      style={{
+        backgroundImage: `url(${tileUrl})`,
+        backgroundSize: `${TILE_SIZE}px ${TILE_SIZE}px`,
+        backgroundPosition: BOIL_OFFSETS[boilFrame % BOIL_OFFSETS.length],
+        contain: 'strict',
+      }}
+    />
   );
 };

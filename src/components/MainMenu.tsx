@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { ALL_ACHIEVEMENTS, SavedProgress, StartMode } from '../types/game';
-import { getLineBoilFrame, isLineBoilEnabled, useLineBoilFrame } from '../utils/lineBoil';
+import { getLineBoilFrame, isLineBoilEnabled } from '../utils/lineBoil';
 import { drawWithDirectionalBlur, useMotionBlurEnabled } from '../utils/motionBlur';
 import {
   drawBlockChainWordOutline,
@@ -35,6 +35,14 @@ interface MainMenuProps {
   onResetGame?: () => void;
   hardcoreMode?: boolean;
   onExitHardcore?: () => void;
+  isPaused?: boolean;
+  hardcoreSettingUnlocked?: boolean;
+  onUnlockHardcoreSetting?: () => void;
+  logoMetricsRef?: React.MutableRefObject<{
+    scale: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>;
 }
 
 interface LogoPiece {
@@ -389,7 +397,7 @@ interface SketchTileCardProps {
   children?: React.ReactNode;
 }
 
-const SketchTileCard: React.FC<SketchTileCardProps> = ({
+const SketchTileCard: React.FC<SketchTileCardProps> = React.memo(({
   seed,
   variant,
   disabled = false,
@@ -425,15 +433,18 @@ const SketchTileCard: React.FC<SketchTileCardProps> = ({
   const strokeWidth = variant === 'locked' ? 1.5 : 2;
   const wobble = variant === 'locked' ? 0.55 : 0.75;
 
-  const paths = [
-    buildSketchEdge(left, top, right, top, seed + 1, wobble),
-    buildSketchEdge(right, top, right, faceBottom, seed + 2, wobble),
-    buildSketchEdge(right, faceBottom, left, faceBottom, seed + 3, wobble),
-    buildSketchEdge(left, faceBottom, left, top, seed + 4, wobble),
-    buildSketchEdge(left, faceBottom, left, bottom, seed + 5, wobble * 0.7),
-    buildSketchEdge(right, faceBottom, right, bottom, seed + 6, wobble * 0.7),
-    buildSketchEdge(left, bottom, right, bottom, seed + 7, wobble),
-  ];
+  const paths = React.useMemo(
+    () => [
+      buildSketchEdge(left, top, right, top, seed + 1, wobble),
+      buildSketchEdge(right, top, right, faceBottom, seed + 2, wobble),
+      buildSketchEdge(right, faceBottom, left, faceBottom, seed + 3, wobble),
+      buildSketchEdge(left, faceBottom, left, top, seed + 4, wobble),
+      buildSketchEdge(left, faceBottom, left, bottom, seed + 5, wobble * 0.7),
+      buildSketchEdge(right, faceBottom, right, bottom, seed + 6, wobble * 0.7),
+      buildSketchEdge(left, bottom, right, bottom, seed + 7, wobble),
+    ],
+    [left, top, right, faceBottom, bottom, seed, wobble]
+  );
 
   const textColor =
     variant === 'active'
@@ -507,7 +518,7 @@ const SketchTileCard: React.FC<SketchTileCardProps> = ({
       )}
     </button>
   );
-};
+});
 
 export const MainMenu: React.FC<MainMenuProps> = ({
   savedProgress,
@@ -515,9 +526,17 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onResetGame,
   hardcoreMode = false,
   onExitHardcore,
+  isPaused = false,
+  hardcoreSettingUnlocked = false,
+  onUnlockHardcoreSetting,
+  logoMetricsRef,
 }) => {
   const hcExitTapsRef = useRef(0);
-  const boilFrame = useLineBoilFrame();
+  const secretUTapsRef = useRef(0);
+  const hardcoreSettingUnlockedRef = useRef(hardcoreSettingUnlocked);
+  hardcoreSettingUnlockedRef.current = hardcoreSettingUnlocked;
+  const isPausedRef = useRef(isPaused);
+  isPausedRef.current = isPaused;
   const boilOn = isLineBoilEnabled();
   const prefersReducedMotion = Boolean(useReducedMotion());
   const motionBlurEnabled = useMotionBlurEnabled();
@@ -535,7 +554,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   hasSavedGameRef.current = hasSavedGame;
 
   const [menuPage, setMenuPage] = useState<'home' | 'levels'>('home');
+  const menuPageRef = useRef<'home' | 'levels'>('home');
+  menuPageRef.current = menuPage;
   const [showAchievements, setShowAchievements] = useState(false);
+  const showAchievementsRef = useRef(false);
+  showAchievementsRef.current = showAchievements;
   const [showRestartConfirm, setShowRestartConfirm] = useState(false);
   const [confirmLevelSelect, setConfirmLevelSelect] = useState<1 | 2 | 3 | 4 | null>(null);
   const [hintRevealed, setHintRevealed] = useState(false);
@@ -544,6 +567,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [puzzleSolved, setPuzzleSolved] = useState(() => hasSavedGame);
   const [fallBoilStep, setFallBoilStep] = useState(0);
   const prevHardcoreRef = useRef(hardcoreMode);
+  const dirtyCanvasRef = useRef(true);
 
   const page1Ref = useRef<HTMLDivElement | null>(null);
   const page2Ref = useRef<HTMLDivElement | null>(null);
@@ -668,6 +692,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       setHintRevealed(false);
       setPuzzleSolved(hasSavedGameRef.current);
       hcExitTapsRef.current = 0;
+      secretUTapsRef.current = 0;
+      dirtyCanvasRef.current = true;
     }
 
     if (hardcoreMode) {
@@ -694,10 +720,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       const slotW = Math.max(1, slotEl.clientWidth);
       const slotH = Math.max(1, slotEl.clientHeight);
       const scale = Math.min(slotW / LOGICAL_W, slotH / LOGICAL_H);
-      viewRef.current = {
+      const nextMetrics = {
         scale,
         offsetX: slotEl.offsetLeft + (slotW - LOGICAL_W * scale) / 2,
         offsetY: slotEl.offsetTop + (slotH - LOGICAL_H * scale) / 2,
+      };
+      if (logoMetricsRef) {
+        logoMetricsRef.current = nextMetrics;
+      }
+      viewRef.current = {
+        ...nextMetrics,
         canvasW: w,
         canvasH: h,
       };
@@ -715,14 +747,84 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     if (ro && slotEl) ro.observe(slotEl);
 
     let lastRenderAt = 0;
+    let lastBoilRendered = -1;
+    let lastBoilEnabledRendered = isLineBoilEnabled();
+    let cachedTildeOffsetY: number | null = null;
+    const onFontsReady = () => {
+      cachedTildeOffsetY = null;
+      dirtyCanvasRef.current = true;
+    };
+    document.fonts?.addEventListener?.('loadingdone', onFontsReady);
+    let lastVcX = -1;
+    let lastVcY = -1;
+
     const draw = (now: number) => {
-      const minFrameMs = isMobilePerformanceMode() ? 24 : 15;
-      if (lastRenderAt > 0 && now - lastRenderAt < minFrameMs) {
+      // Skip offscreen/covered rendering completely while preserving smooth return timing
+      if (menuPageRef.current !== 'home' || isPausedRef.current || showAchievementsRef.current) {
+        last = now;
+        dirtyCanvasRef.current = true;
+        animId = requestAnimationFrame(draw);
+        return;
+      }
+
+      const liveBoilOn = isLineBoilEnabled();
+      const liveBoilFrame = getLineBoilFrame();
+      const vcNow = getVirtualCursorCoords();
+      const vcMoved =
+        Boolean(vcNow) &&
+        (Math.abs(vcNow!.x - lastVcX) > 0.25 || Math.abs(vcNow!.y - lastVcY) > 0.25);
+      const piecesNow = piecesRef.current;
+      let hasActiveMotion =
+        dirtyCanvasRef.current ||
+        dragRef.current !== null ||
+        c2EjectAnimRef.current !== null ||
+        (c1DropRef.current.active && !c1DropRef.current.done) ||
+        (hintRevealedRef.current && !puzzleSolvedRef.current && stickerPeelElapsedRef.current < 1.8) ||
+        Math.abs(hintAnimRef.current - (hintRevealedRef.current && !puzzleSolvedRef.current && stickerPeelElapsedRef.current >= 0.36 ? 1 : 0)) > 0.005 ||
+        Math.abs(wordOutlineAnimRef.current - (puzzleSolvedRef.current ? 1 : 0)) > 0.005 ||
+        vcMoved;
+
+      if (!hasActiveMotion) {
+        for (const p of piecesNow) {
+          const targetHover = p.hovered ? 4 : 0;
+          if (
+            p.bounceY < -0.05 ||
+            Math.abs(p.velY) > 0.1 ||
+            Math.abs(p.squash) > 0.001 ||
+            Math.abs(p.squashVel) > 0.005 ||
+            Math.abs(p.tilt) > 0.001 ||
+            Math.abs(p.hoverOffset - targetHover) > 0.05
+          ) {
+            hasActiveMotion = true;
+            break;
+          }
+        }
+      }
+
+      const boilChanged =
+        liveBoilOn !== lastBoilEnabledRendered || (liveBoilOn && liveBoilFrame !== lastBoilRendered);
+
+      if (!hasActiveMotion && !boilChanged) {
+        last = now;
+        animId = requestAnimationFrame(draw);
+        return;
+      }
+
+      const minFrameMs = isMobilePerformanceMode() ? 26 : 16;
+      if (hasActiveMotion && lastRenderAt > 0 && now - lastRenderAt < minFrameMs) {
         animId = requestAnimationFrame(draw);
         return;
       }
       lastRenderAt = now;
-      const dt = Math.min(0.04, (now - last) / 1000);
+      lastBoilRendered = liveBoilFrame;
+      lastBoilEnabledRendered = liveBoilOn;
+      dirtyCanvasRef.current = false;
+      if (vcNow) {
+        lastVcX = vcNow.x;
+        lastVcY = vcNow.y;
+      }
+
+      const dt = Math.min(0.04, Math.max(0.001, (now - last) / 1000));
       last = now;
       const timeSec = now / 1000;
       const dpr = getTargetCanvasDpr();
@@ -1099,14 +1201,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         if (p.isTilde) {
           targetCtx.font = '700 36px "Mynerve", cursive';
           targetCtx.textBaseline = 'alphabetic';
-          const m = targetCtx.measureText(p.char);
+          if (cachedTildeOffsetY === null) {
+            const m = targetCtx.measureText(p.char);
+            cachedTildeOffsetY = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 + 2;
+          }
           const gx = dx + p.w / 2 + glyphBoilX;
-          const gy =
-            dy +
-            p.h / 2 +
-            (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 +
-            2 +
-            glyphBoilY;
+          const gy = dy + p.h / 2 + cachedTildeOffsetY + glyphBoilY;
           targetCtx.save();
           targetCtx.translate(gx, gy);
           targetCtx.rotate(glyphBoilRot);
@@ -1246,6 +1346,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     animId = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(animId);
+      document.fonts?.removeEventListener?.('loadingdone', onFontsReady);
       ro?.disconnect();
       window.removeEventListener('resize', resize);
     };
@@ -1301,6 +1402,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    dirtyCanvasRef.current = true;
     const { lx, ly } = toLogical(e.clientX, e.clientY, e.pointerType);
 
     if (dragRef.current) {
@@ -1350,6 +1452,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   };
 
   const handlePointerLeave = () => {
+    dirtyCanvasRef.current = true;
     lastHoverPointerTypeRef.current = null;
     if (dragRef.current) return;
     hoveredIdRef.current = null;
@@ -1382,10 +1485,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     }
 
     triggerPieceBounce(hit, 1.0);
+    dirtyCanvasRef.current = true;
     if (hit.linkedId) {
       const linked = piecesRef.current.find((p) => p.id === hit.linkedId);
       if (linked) {
         triggerPieceBounce(linked, 1.0);
+      }
+    }
+    if (!hardcoreMode && (hit.id === 'm-u' || hit.id === 'm-tilde')) {
+      if (!hardcoreSettingUnlockedRef.current) {
+        secretUTapsRef.current += 1;
+        if (secretUTapsRef.current >= 10) {
+          secretUTapsRef.current = 0;
+          soundFX.playSecretOpen();
+          onUnlockHardcoreSetting?.();
+          return;
+        }
       }
     }
     soundFX.playMenuTick((hit.seed % 7) + 1);
@@ -1498,6 +1613,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     c1DropRef.current = { active: true, elapsed: 0, done: false };
     stickerPeelElapsedRef.current = 0;
     c2UnlockedBounceRef.current = false;
+    dirtyCanvasRef.current = true;
     setPlayDropped(true);
     setHintRevealed(true);
     soundFX.playStickerPeel();
@@ -1536,6 +1652,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     if (!ctx) return;
 
     const renderHcLogo = () => {
+      const boilFrame = getLineBoilFrame();
+      const liveBoilOn = isLineBoilEnabled();
       const w = Math.max(120, box.clientWidth);
       const h = Math.max(80, box.clientHeight);
       const dpr = getTargetCanvasDpr();
@@ -1575,8 +1693,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       const widths = letters.map((l) => ctx.measureText(l.ch).width + spacing);
       const totalTitleW = widths.reduce((a, b) => a + b, 0) - spacing;
       let cursorX = w * 0.5 - totalTitleW * 0.5;
-      const shadowDx = boilOn ? (boilFrame === 1 ? 2.5 : boilFrame === 2 ? -2.5 : 0) : 0;
-      const shadowDy = boilOn ? (boilFrame === 2 ? 5 : 6) : 6;
+      const shadowDx = liveBoilOn ? (boilFrame === 1 ? 2.5 : boilFrame === 2 ? -2.5 : 0) : 0;
+      const shadowDy = liveBoilOn ? (boilFrame === 2 ? 5 : 6) : 6;
 
       for (let i = 0; i < letters.length; i++) {
         const item = letters[i];
@@ -1586,13 +1704,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         if (item.ch === ' ') continue;
 
         const p = (boilFrame + item.idx) % 3;
-        const rotDeg = !boilOn
+        const rotDeg = !liveBoilOn
           ? 0
           : item.red
             ? p === 1 ? -2.4 : p === 2 ? 2.2 : -0.6
             : p === 1 ? 2.2 : p === 2 ? -2.3 : 0.6;
-        const dy = !boilOn ? 0 : p === 1 ? (item.red ? -1 : 1) : p === 2 ? (item.red ? 1 : -1) : 0;
-        const sc = !boilOn ? 1 : p === 1 ? (item.red ? 1.02 : 0.985) : p === 2 ? (item.red ? 0.985 : 1.02) : 1.004;
+        const dy = !liveBoilOn ? 0 : p === 1 ? (item.red ? -1 : 1) : p === 2 ? (item.red ? 1 : -1) : 0;
+        const sc = !liveBoilOn ? 1 : p === 1 ? (item.red ? 1.02 : 0.985) : p === 2 ? (item.red ? 0.985 : 1.02) : 1.004;
 
         ctx.save();
         ctx.translate(cx, titleY + dy);
@@ -1614,7 +1732,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       );
       const totalSubW = subWidths.reduce((a, b) => a + b, 0) - subTrack;
       let subX = w * 0.5 - totalSubW * 0.5;
-      const subShadowDx = boilOn ? (boilFrame === 1 ? 1.5 : boilFrame === 2 ? -1.5 : 0) : 0;
+      const subShadowDx = liveBoilOn ? (boilFrame === 1 ? 1.5 : boilFrame === 2 ? -1.5 : 0) : 0;
 
       for (let i = 0; i < subChars.length; i++) {
         const ch = subChars[i];
@@ -1624,8 +1742,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         if (ch === ' ') continue;
 
         const p = (boilFrame + i) % 3;
-        const rotDeg = !boilOn ? 0 : p === 1 ? -2 : p === 2 ? 1.9 : -0.45;
-        const sc = !boilOn ? 1 : p === 1 ? 1.02 : p === 2 ? 0.98 : 1.005;
+        const rotDeg = !liveBoilOn ? 0 : p === 1 ? -2 : p === 2 ? 1.9 : -0.45;
+        const sc = !liveBoilOn ? 1 : p === 1 ? 1.02 : p === 2 ? 0.98 : 1.005;
 
         ctx.save();
         ctx.translate(cx, subY);
@@ -1641,6 +1759,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
     renderHcLogo();
     let cancelled = false;
+    const hcBoilTimer = window.setInterval(() => {
+      if (!cancelled && menuPageRef.current === 'home' && !isPausedRef.current) {
+        renderHcLogo();
+      }
+    }, 333);
     void document.fonts?.ready?.then(() => {
       if (!cancelled) renderHcLogo();
     });
@@ -1653,11 +1776,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     window.addEventListener('resize', renderHcLogo);
     return () => {
       cancelled = true;
+      window.clearInterval(hcBoilTimer);
       document.fonts?.removeEventListener?.('loadingdone', onFontsLoaded);
       ro?.disconnect();
       window.removeEventListener('resize', renderHcLogo);
     };
-  }, [hardcoreMode, boilFrame, boilOn]);
+  }, [hardcoreMode]);
 
   // Real horizontal directional blur during Home <-> Levels slide transition
   useEffect(() => {
@@ -2072,7 +2196,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       ariaLabel={`màn ${lvl}`}
                       onClick={() => selectPlayedLevel(lvl)}
                     >
-                      <span className="font-num text-lg font-bold leading-none tabular-nums">{lvl}</span>
+                      <span className="font-level-num text-[21px] leading-none tabular-nums translate-y-[1px]">
+                        {lvl}
+                      </span>
                       <Play className="w-2.5 h-2.5 fill-current mt-0.5" />
                     </SketchTileCard>
                   ) : (
@@ -2084,6 +2210,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       ariaLabel={`màn ${lvl} bị khóa`}
                     >
                       <Lock className="w-4 h-4" />
+                    </SketchTileCard>
+                  );
+                }
+
+                if (levelNum === 5) {
+                  return (
+                    <SketchTileCard
+                      key={levelNum}
+                      seed={seed}
+                      variant="unlocked"
+                      ariaLabel="màn 5"
+                      onClick={() => {
+                        soundFX.playDrop(true);
+                        onPlay('level5');
+                      }}
+                    >
+                      <span className="font-level-num text-[21px] leading-none tabular-nums translate-y-[1px]">
+                        5
+                      </span>
+                      <Play className="w-2.5 h-2.5 fill-current mt-0.5" />
                     </SketchTileCard>
                   );
                 }
@@ -2188,7 +2334,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 </h2>
                 <p className="text-sm text-[#4a3324] mb-5 leading-relaxed">
                   toàn bộ tiến trình, từ đã tìm, thành tựu và các màn đã mở sẽ được đặt lại về màn{' '}
-                  <span className="font-num">1</span>.
+                  <span className="font-level-num">1</span>.
                 </p>
 
                 <div className="flex items-center justify-center gap-3">
@@ -2296,10 +2442,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   </SketchFrame>
                 </div>
                 <h2 className="text-xl font-bold text-[#261810] mb-2">
-                  chơi lại màn <span className="font-num">{confirmLevelSelect}</span>?
+                  chơi lại màn <span className="font-level-num">{confirmLevelSelect}</span>?
                 </h2>
                 <p className="text-sm text-[#4a3324] mb-5 leading-relaxed">
-                  bạn có muốn chơi lại màn <span className="font-num">{confirmLevelSelect}</span> từ đầu màn không? các thành tựu trong màn này sẽ bị trừ, còn các màn đã mở vẫn được giữ nguyên.
+                  bạn có muốn chơi lại màn <span className="font-level-num">{confirmLevelSelect}</span> từ đầu màn không? các thành tựu trong màn này sẽ bị trừ, còn các màn đã mở vẫn được giữ nguyên.
                 </p>
 
                 <div className="flex items-center justify-center gap-3">

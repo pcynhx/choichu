@@ -34,6 +34,11 @@ b,
   font-weight: 400;
 }
 
+.font-level-num {
+  font-family: 'Fuzzy Bubbles', 'Mynerve', cursive, sans-serif;
+  font-weight: 700;
+}
+
 html[data-font-style='print'],
 html[data-font-style='print'] body,
 html[data-font-style='print'] #root {
@@ -46,7 +51,8 @@ html[data-font-style='print'] .font-semibold,
 html[data-font-style='print'] .font-bold,
 html[data-font-style='print'] .font-extrabold,
 html[data-font-style='print'] .font-black,
-html[data-font-style='print'] .font-num {
+html[data-font-style='print'] .font-num,
+html[data-font-style='print'] .font-level-num {
   font-family: 'Playfair Display', Georgia, serif;
   font-weight: 700;
 }
@@ -63,7 +69,8 @@ html[data-font-style='modern'] .font-semibold,
 html[data-font-style='modern'] .font-bold,
 html[data-font-style='modern'] .font-extrabold,
 html[data-font-style='modern'] .font-black,
-html[data-font-style='modern'] .font-num {
+html[data-font-style='modern'] .font-num,
+html[data-font-style='modern'] .font-level-num {
   font-family: 'Grandstander', system-ui, sans-serif;
   font-weight: 700;
 }
@@ -461,7 +468,8 @@ html[data-hardcore='true'] .font-semibold,
 html[data-hardcore='true'] .font-bold,
 html[data-hardcore='true'] .font-extrabold,
 html[data-hardcore='true'] .font-black,
-html[data-hardcore='true'] .font-num {
+html[data-hardcore='true'] .font-num,
+html[data-hardcore='true'] .font-level-num {
   font-family: 'Protest Revolution', Georgia, serif !important;
   font-weight: 400;
 }

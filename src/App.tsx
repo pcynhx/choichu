@@ -9,6 +9,7 @@ import { HardcoreTransition } from './components/HardcoreTransition';
 import { IntroSequence } from './components/IntroSequence';
 import { LoadingScreen } from './components/LoadingScreen';
 import { MainMenu } from './components/MainMenu';
+import { LogoViewportMetrics, OpeningIntro } from './components/OpeningIntro';
 import { NewsprintGrainOverlay } from './components/NewsprintGrainOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { SketchCursor } from './components/SketchCursor';
@@ -102,6 +103,12 @@ export default function App() {
   const activeProgress =
     settings.hardcoreMode || isolatedNormalRun ? hardcoreProgress : savedProgress;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [hardcoreSettingUnlocked, setHardcoreSettingUnlocked] = useState(false);
+  const pendingHideForbiddenRef = useRef(false);
+  const [showOpeningIntro, setShowOpeningIntro] = useState<boolean>(
+    () => !loadSettings().hardcoreMode
+  );
+  const logoMetricsRef = useRef<LogoViewportMetrics | null>(null);
   const [mobileActive, setMobileActive] = useState<boolean>(() =>
     resolveMobileActive(loadSettings().mobileMode)
   );
@@ -135,10 +142,25 @@ export default function App() {
   const [wordListOpen, setWordListOpen] = useState(false);
   const [achievementsOpen, setAchievementsOpen] = useState(false);
   const [dictBookOpen, setDictBookOpen] = useState(false);
+  const [tiBillionActive, setTiBillionActive] = useState(false);
   const [hcTransition, setHcTransition] = useState<{
     active: boolean;
     origin: { x: number; y: number } | null;
   }>({ active: false, origin: null });
+  const openSettings = useCallback(() => {
+    if (pendingHideForbiddenRef.current) {
+      pendingHideForbiddenRef.current = false;
+      setHardcoreSettingUnlocked(false);
+    }
+    setSettingsOpen(true);
+  }, []);
+  const closeSettings = useCallback(() => {
+    if (hcTransition.active) return;
+    if (hardcoreSettingUnlocked) {
+      pendingHideForbiddenRef.current = true;
+    }
+    setSettingsOpen(false);
+  }, [hcTransition.active, hardcoreSettingUnlocked]);
   const [hcSplitActive, setHcSplitActive] = useState(false);
   const [hcLostPlayer, setHcLostPlayer] = useState(false);
   const hardcoreShootRef = useRef<((vec: { x: number; y: number }) => void) | null>(null);
@@ -390,6 +412,7 @@ export default function App() {
     soundFX.setVolume(settings.volume);
     soundFX.setBgmVolume(settings.bgmVolume);
     soundFX.setSfxVolume(settings.sfxVolume);
+    soundFX.setBgmEnabled(true);
     soundFX.tryAutoStart();
 
     const events: (keyof WindowEventMap)[] = [
@@ -431,6 +454,17 @@ export default function App() {
       window.removeEventListener('pointerdown', onGlobalClickSound, { capture: true });
     };
   }, []);
+
+  const prevShowIntroRef = useRef(showOpeningIntro);
+  useEffect(() => {
+    const wasIntro = prevShowIntroRef.current;
+    prevShowIntroRef.current = showOpeningIntro;
+    if (wasIntro && !showOpeningIntro) {
+      soundFX.setBgmEnabled(true, { fadeInSec: 2.4, startDelaySec: 0.24 });
+    } else if (!showOpeningIntro) {
+      soundFX.setBgmEnabled(true);
+    }
+  }, [showOpeningIntro]);
 
   useEffect(() => {
     saveSettings(settings);
@@ -486,13 +520,13 @@ export default function App() {
           soundFX.playModalToggle(false);
           setWordListOpen(false);
         } else if (settingsOpen) {
-          setSettingsOpen(false);
+          closeSettings();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, wordListOpen, achievementsOpen]);
+  }, [settingsOpen, wordListOpen, achievementsOpen, closeSettings]);
 
   const showJoystick =
     mobileActive &&
@@ -535,6 +569,8 @@ export default function App() {
     setHcSplitActive(false);
     setHcLostPlayer(false);
     setSettingsOpen(false);
+    pendingHideForbiddenRef.current = false;
+    setHardcoreSettingUnlocked(false);
     setDictBookOpen(false);
     setWordListOpen(false);
     setAchievementsOpen(false);
@@ -570,6 +606,7 @@ export default function App() {
     setHardcoreProgress(createFreshHardcoreProgress());
     setSettings((prev) => ({ ...prev, hardcoreMode: false }));
     setHardcoreMode(false);
+    setHardcoreSettingUnlocked(false);
     setHcSplitActive(false);
     setHcLostPlayer(false);
     setOutcome('PLAYING');
@@ -1031,6 +1068,7 @@ export default function App() {
           onResetRoomAchievements={handleResetRoomAchievements}
           onDiscoverWords={handleDiscoverWords}
           onRoomChange={setCurrentRoom}
+          onTiBillionChange={setTiBillionActive}
           onMarkDictionaryWordShown={handleMarkDictionaryWordShown}
           onOpenAchievements={() => {
             soundFX.playModalToggle(true);
@@ -1171,6 +1209,13 @@ export default function App() {
               onResetGame={handleResetProgress}
               hardcoreMode={settings.hardcoreMode}
               onExitHardcore={handleExitHardcore}
+              isPaused={settingsOpen}
+              hardcoreSettingUnlocked={hardcoreSettingUnlocked}
+              onUnlockHardcoreSetting={() => {
+                pendingHideForbiddenRef.current = false;
+                setHardcoreSettingUnlocked(true);
+              }}
+              logoMetricsRef={logoMetricsRef}
             />
           </motion.div>
         )}
@@ -1201,7 +1246,7 @@ export default function App() {
             <IntroSequence
               onComplete={handleIntroComplete}
               onBackToMenu={handleOverlayBackToMenu}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={openSettings}
               paused={settingsOpen}
               slowerSpeed={settings.slowerSpeed}
             />
@@ -1329,20 +1374,33 @@ export default function App() {
                   />
                 )}
                 <span className="relative z-10 tabular-nums leading-none translate-y-[1px] inline-flex items-baseline whitespace-nowrap">
-                  <motion.span
-                    key={`${currentRoom}-${roomWordCount}`}
-                    initial={prefersReducedMotion ? false : { scale: 1.32, y: -2 }}
-                    animate={{ scale: 1, y: 0 }}
-                    transition={{ type: 'spring', stiffness: 440, damping: 22 }}
-                    className="font-num inline-block"
-                  >
-                    {roomWordCount}
-                  </motion.span>
-                  /<span className="font-num">{roomWordTotal}</span>
-                  <span className="ml-1 text-[13px] sm:text-[14px] text-[#594030]">
-                    (<span className="font-num">{wordCount}</span>/
-                    <span className="font-num">{wordTotal}</span>)
-                  </span>
+                  {tiBillionActive ? (
+                    <>
+                      <span className="font-num text-[#b91c1c]">1 000 000 000</span>
+                      /<span className="font-num">{roomWordTotal}</span>
+                      <span className="ml-1 text-[13px] sm:text-[14px] text-[#594030]">
+                        (<span className="font-num">{wordCount}</span>/
+                        <span className="font-num">{wordTotal}</span>)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <motion.span
+                        key={`${currentRoom}-${roomWordCount}`}
+                        initial={prefersReducedMotion ? false : { scale: 1.32, y: -2 }}
+                        animate={{ scale: 1, y: 0 }}
+                        transition={{ type: 'spring', stiffness: 440, damping: 22 }}
+                        className="font-num inline-block"
+                      >
+                        {roomWordCount}
+                      </motion.span>
+                      /<span className="font-num">{roomWordTotal}</span>
+                      <span className="ml-1 text-[13px] sm:text-[14px] text-[#594030]">
+                        (<span className="font-num">{wordCount}</span>/
+                        <span className="font-num">{wordTotal}</span>)
+                      </span>
+                    </>
+                  )}
                 </span>
               </div>
             </SketchFrame>
@@ -1357,7 +1415,7 @@ export default function App() {
             variant="secondary"
             seed={91}
             shadowOffset={3}
-            onClick={() => setSettingsOpen(true)}
+            onClick={openSettings}
             ariaLabel="cài đặt"
             title="cài đặt"
             className="w-11 h-11 flex items-center justify-center"
@@ -1374,11 +1432,16 @@ export default function App() {
         settings={settings}
         onChange={setSettings}
         onToggleMute={handleToggleMasterMute}
-        onClose={() => {
-          if (!hcTransition.active) setSettingsOpen(false);
+        onClose={closeSettings}
+        onExitComplete={() => {
+          if (pendingHideForbiddenRef.current) {
+            pendingHideForbiddenRef.current = false;
+            setHardcoreSettingUnlocked(false);
+          }
         }}
         onTriggerHardcore={handleTriggerHardcore}
         hardcoreTransitioning={hcTransition.active}
+        showForbiddenSetting={hardcoreSettingUnlocked}
       />
 
       <WordListModal
@@ -1404,9 +1467,17 @@ export default function App() {
         onApplyTheme={handleApplyHardcoreTheme}
         onComplete={handleHardcoreTransitionComplete}
       />
+
+      {/* Cinematic opening sequence: white pcynhx -> black trời cho -> trò chơi -> chơi chữ */}
+      {showOpeningIntro && screen === 'MENU' && !settings.hardcoreMode && (
+        <OpeningIntro
+          logoMetricsRef={logoMetricsRef}
+          onComplete={() => setShowOpeningIntro(false)}
+        />
+      )}
       </div>
 
-      {!settings.hardcoreMode && settings.paperTheme === 'newsprint' && (
+      {!settings.hardcoreMode && settings.paperTheme === 'newsprint' && !showOpeningIntro && (
         <NewsprintGrainOverlay />
       )}
 

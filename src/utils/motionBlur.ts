@@ -32,8 +32,8 @@ export function useMotionBlurEnabled(): boolean {
   return enabled;
 }
 
-const BUF_LOGICAL_W = 240;
-const BUF_LOGICAL_H = 540;
+const BUF_LOGICAL_W = 200;
+const BUF_LOGICAL_H = 380;
 const PERP_STRETCH = 2.6;
 
 let rawCanvas: HTMLCanvasElement | null = null;
@@ -53,7 +53,7 @@ function ensureBuffers(pxScale: number): boolean {
   if (!rawCanvas || !rawCtx || !blurCanvas || !blurCtx) return false;
 
   const minScale = isHardcoreMode() ? 0.35 : 0.5;
-  const targetScale = Math.max(minScale, Math.min(1.5, pxScale));
+  const targetScale = Math.max(minScale, Math.min(1.0, pxScale));
   if (Math.abs(targetScale - cachedScale) > 0.02 || rawCanvas.width === 0) {
     cachedScale = targetScale;
     const w = Math.max(64, Math.round(BUF_LOGICAL_W * targetScale));
